@@ -6,6 +6,7 @@ import { useAuthStore } from '../../stores/auth'
 import { imageUrlError } from '../../services/series'
 import type { ContentSeries, ReviewFeedback } from '../../types'
 import { aggregateFeedback } from '../../services/feedback'
+import type { TableColumnsType } from 'ant-design-vue'
 
 const store = useFactoryStore()
 const auth = useAuthStore()
@@ -36,6 +37,38 @@ const feedbackGroups = computed(() => [
     return { kind, count: rows.length, open: rows.filter(row => row.status === 'open').length, groups: aggregateFeedback(rows) }
   }),
 })))
+const categoryLabels = { accuracy: '内容准确性', continuity: '连贯性', style: '风格', safety: '安全合规', other: '其他' }
+const severityLabels = { minor: '轻微', major: '严重', critical: '关键' }
+const statusLabels = { open: '待解决', resolved: '已解决', archived: '已归档' }
+const tableRows = computed(() => feedbackGroups.value.flatMap(scope =>
+  scope.kinds.flatMap(kind => kind.groups.map(group => ({
+    ...group,
+    seriesName: scope.id ? scope.name : '通用规则',
+    scopeId: scope.id || '__general',
+    kind: kind.kind,
+    category: group.rows[0]!.category,
+    severity: group.rows[0]!.severity,
+    status: group.rows[0]!.status,
+    count: group.rows.length,
+  }))),
+))
+type SummaryRow = (typeof tableRows.value)[number]
+const columns = computed<TableColumnsType<SummaryRow>>(() => [
+  { title: '所属系列', dataIndex: 'seriesName', width: 160,
+    filters: feedbackGroups.value.map(scope => ({ text: scope.id ? scope.name : '通用规则', value: scope.id || '__general' })),
+    onFilter: (value, row) => row.scopeId === value },
+  { title: '内容类型', dataIndex: 'kind', width: 100,
+    filters: [{ text: '视频', value: 'video' }, { text: '图文', value: 'article' }],
+    onFilter: (value, row) => row.kind === value },
+  { title: '问题摘要', dataIndex: 'summary', width: 320 },
+  { title: '分类', dataIndex: 'category', width: 120 },
+  { title: '严重程度', dataIndex: 'severity', width: 110 },
+  { title: '状态', dataIndex: 'status', width: 110,
+    filters: Object.entries(statusLabels).map(([value, text]) => ({ text, value })),
+    onFilter: (value, row) => row.status === value },
+  { title: '问题数', dataIndex: 'count', width: 90, sorter: (a, b) => a.count - b.count },
+  { title: '应用次数', dataIndex: 'appliedCount', width: 110, sorter: (a, b) => a.appliedCount - b.appliedCount },
+])
 async function saveFeedback(row: ReviewFeedback, status = row.status) {
   if (feedbackBusy.value || store.loading || !auth.can('tasks.update')) return
   feedbackBusy.value = true
@@ -68,7 +101,7 @@ function edit(row: ContentSeries) {
 }
 
 async function save() {
-  if (busy.value || !auth.can(editingId.value ? 'tasks.update' : 'tasks.create')) return
+  if (busy.value || !editingId.value || !auth.can('tasks.update')) return
   if (!form.name.trim() || !form.description.trim() || !form.style.trim()) {
     error.value = '请填写系列名称、主题背景和统一风格'
     return
@@ -111,9 +144,8 @@ async function save() {
       <div class="section-head">
         <div>
           <h2>系列项目</h2>
-          <p>创建或编辑系列后，可从视频工厂和热点工厂的系列卡片继续创作。</p>
+          <p>在视频工厂或热点图文工厂创建系列，在此统一编辑系列信息、查看审核问题。</p>
         </div>
-        <a-button v-if="auth.can('tasks.create')" type="primary" @click="reset(); open = true">新建系列</a-button>
       </div>
       <a-empty v-if="!series.length" description="还没有内容系列" />
       <div v-else class="series-list">
@@ -128,25 +160,40 @@ async function save() {
       </div>
     </section>
     <section class="panel feedback-summary" aria-label="系列问题汇总">
-      <h2>系列问题汇总</h2>
-      <p>按系列和内容类型汇总相同分类、严重程度、状态及摘要的问题。仅待解决问题用于后续生成；已解决和归档记录及既有生成快照保留。应用次数为来源记录的累计应用次数。</p>
+      <div class="section-head">
+        <div>
+          <h2>系列问题汇总</h2>
+          <p>按系列、类型或状态筛选，展开行查看来源问题和修改建议。</p>
+        </div>
+        <a-tag>{{ tableRows.length }} 项汇总</a-tag>
+      </div>
+      <a-alert type="info" show-icon message="仅待解决问题用于后续生成；已解决和归档记录保留。通用规则适用于同类型的所有系列，应用次数按来源记录累计。" />
       <a-alert v-if="feedbackError" type="error" show-icon :message="feedbackError" />
-      <article v-for="scope in feedbackGroups" :key="scope.id" class="feedback-scope">
-        <h3>{{ scope.name }}</h3>
-        <div v-for="kind in scope.kinds" :key="kind.kind">
-          <h4>{{ kind.kind === 'video' ? '视频' : '图文' }} · {{ kind.groups.length }} 项汇总 / {{ kind.count }} 条问题 / {{ kind.open }} 条待解决</h4>
-          <a-empty v-if="!kind.count" description="暂无审核问题" :image-style="{ height: '32px' }" />
-          <a-card v-for="group in kind.groups" :key="group.key" size="small" class="feedback-group">
-            <a-space wrap>
-              <a-tag>{{ group.rows[0]!.category }}</a-tag>
-              <a-tag>{{ group.rows[0]!.severity }}</a-tag>
-              <a-tag>{{ { open: '待解决', resolved: '已解决', archived: '已归档' }[group.rows[0]!.status] }}</a-tag>
-              <span>{{ group.rows.length }} 条问题 · 累计应用 {{ group.appliedCount }} 次</span>
-            </a-space>
-            <p>{{ group.summary }}</p>
-            <details>
-              <summary>来源任务与原始问题 · 编辑 / 解决 / 归档</summary>
-              <div v-for="row in group.rows" :key="row.id" class="feedback-source">
+      <a-table
+        class="feedback-table"
+        :columns="columns"
+        :data-source="tableRows"
+        row-key="key"
+        :loading="store.loading"
+        :scroll="{ x: 1260 }"
+        :pagination="{ defaultPageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 项汇总` }"
+        :locale="{ emptyText: '暂无匹配的审核问题' }"
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.dataIndex === 'kind'">
+            <a-tag :color="record.kind === 'video' ? 'blue' : 'purple'">{{ record.kind === 'video' ? '视频' : '图文' }}</a-tag>
+          </template>
+          <template v-else-if="column.dataIndex === 'category'">{{ categoryLabels[record.category as keyof typeof categoryLabels] }}</template>
+          <template v-else-if="column.dataIndex === 'severity'">
+            <a-tag :color="record.severity === 'critical' ? 'red' : record.severity === 'major' ? 'orange' : 'default'">{{ severityLabels[record.severity as keyof typeof severityLabels] }}</a-tag>
+          </template>
+          <template v-else-if="column.dataIndex === 'status'">
+            <a-tag :color="record.status === 'open' ? 'orange' : record.status === 'resolved' ? 'green' : 'default'">{{ statusLabels[record.status as keyof typeof statusLabels] }}</a-tag>
+          </template>
+          <template v-else-if="column.dataIndex === 'summary'"><div class="summary-text">{{ record.summary }}</div></template>
+        </template>
+        <template #expandedRowRender="{ record }">
+              <div v-for="row in record.rows" :key="row.id" class="feedback-source">
                 <RouterLink :to="`/tasks/${encodeURIComponent(row.taskId)}`">来源任务 {{ row.taskId }}</RouterLink>
                 <p>问题：{{ row.detail }}</p>
                 <p>建议：{{ row.correction }} · 已应用 {{ row.appliedCount }} 次</p>
@@ -160,14 +207,12 @@ async function save() {
                   </a-space>
                 </template>
               </div>
-            </details>
-          </a-card>
-        </div>
-      </article>
+        </template>
+      </a-table>
     </section>
     <a-modal
       v-model:open="open"
-      :title="editingId ? '编辑系列' : '新建系列'"
+      title="编辑系列"
       :confirm-loading="busy"
       @ok="save"
       @cancel="reset"
@@ -184,10 +229,11 @@ async function save() {
 
 <style scoped>
 .series-page { display: grid; gap: 22px; }
-.feedback-summary, .feedback-scope { display: grid; gap: 16px; }
-.feedback-scope { border-top: 1px solid #eeecf5; padding-top: 16px; }
-.feedback-group { margin-bottom: 12px; overflow-wrap: anywhere; }
-.feedback-source { display: grid; gap: 10px; padding: 16px 0; border-bottom: 1px solid #eeecf5; }
+.feedback-summary { display: grid; gap: 20px; min-width: 0; }
+.feedback-table { min-width: 0; }
+.summary-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.feedback-source { display: grid; gap: 12px; padding: 20px; border-bottom: 1px solid #eeecf5; max-width: 960px; overflow-wrap: anywhere; }
+.feedback-source:last-child { border-bottom: 0; }
 .feedback-source p { margin: 0; white-space: pre-wrap; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .section-head h2 { margin: 0 0 6px; }
