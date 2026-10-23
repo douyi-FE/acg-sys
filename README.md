@@ -120,7 +120,7 @@ Smoke 使用临时端口启动真实 Nest、Vite 和 Chromium，不拦截 API；
 
 Docker Compose 提供 `mysql`、`backend`、`frontend`、`proxy` 四个服务，默认只将生产入口绑定到 `127.0.0.1:8060`，可通过 `PROD_PORT` 配置宿主机入口端口、通过 `PORT` 配置容器内 Nest 后端端口。远程访问必须通过 HTTPS/VPN/受控 Tunnel；不要暴露应用后端、3306、8188 或 LLM 端口。
 
-详细配置、Windows 命令、ComfyUI/Llama 配置、备份和 HTTPS 说明见 `docs/phase3-running.md`。
+详细的 Linux/macOS/Windows 安装、数据库初始化与迁移边界、ComfyUI/Ollama、备份和 HTTPS 说明见 [`docs/deployment-guide.md`](docs/deployment-guide.md)；阶段运行记录见 `docs/phase3-running.md`。
 
 ## 工程结构
 

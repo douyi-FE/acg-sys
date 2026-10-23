@@ -19,6 +19,10 @@ import type { EngineTransport } from './comfyui-engine'
 import type { JsonValue } from '../providers/contracts'
 import { WorkflowVersionRegistry } from '../workflow/versions'
 import { pipelineDefinitions } from '../orchestrator/definitions'
+import type { ContentSeries, ArticleCreation } from '../types'
+import { validateSeries, withSeries } from './series'
+import type { ReviewIssue, ReviewFeedback } from '../types'
+import { applyFeedback, recordFeedback } from './feedback'
 
 export const STORAGE_KEY = 'acg-content-factory-db'
 export type TaskConfiguration = Pick<VideoRequest, 'modelId' | 'workflowId' | 'scenario'>
@@ -70,6 +74,8 @@ export function createMockApi(options: Options = {}) {
       assertDatabase(parsed)
       // v2 字段原样保留；新集合按需初始化，下次成功事务写入 v3。
       parsed.version = 3
+      parsed.series ??= []
+      parsed.feedback ??= []
       return parsed
     } catch (error) {
       throw new PersistenceError('读取', error)
@@ -135,6 +141,21 @@ export function createMockApi(options: Options = {}) {
     })
   }
   const api = {
+    saveSeries: (input: Pick<ContentSeries, 'name' | 'description' | 'style' | 'coverUrl' | 'avatarUrl'>, id?: string): ContentSeries =>
+      transaction(draft => {
+        validateSeries(input)
+        const existing = draft.series?.find(row => row.id === id)
+        if (id && !existing) throw new Error('系列不存在')
+        const fields = {
+          name: input.name.trim(), description: input.description.trim(), style: input.style.trim(), updatedAt: now(),
+          ...(input.coverUrl !== undefined ? { coverUrl: input.coverUrl || null } : {}),
+          ...(input.avatarUrl !== undefined ? { avatarUrl: input.avatarUrl || null } : {}),
+        }
+        if (existing) return Object.assign(existing, fields)
+        const row = { ...fields, id: uid('series'), createdAt: now() }
+        ;(draft.series ??= []).unshift(row)
+        return row
+      }),
     getDb: (): Database => clone(current()),
     refresh: (): Database => {
       const loaded = load()
@@ -258,18 +279,33 @@ export function createMockApi(options: Options = {}) {
     createVideo: (request: VideoRequest): VideoTask =>
       transaction((draft) => {
         assertRequest(draft, request)
-        const task = createTask(request)
+        const task = createTask(withSeries(draft, request))
+        applyFeedback(draft, task)
         orchestrator.submit(draft, task)
         task.createdAt = task.updatedAt = new Date(clock()).toISOString()
         task.estimated = (10 * draft.settings.stageDuration) / 1000
         log(task, '任务已创建，等待 Mock 调度')
         return task
       }),
-    action: (id: string, action: TaskAction): VideoTask =>
+    action: (id: string, action: TaskAction, feedback?: ReviewIssue, updatedAt?: string): VideoTask =>
       transaction((draft) => {
         const task = taskById(draft, id)
+        if (updatedAt !== undefined && task.updatedAt !== updatedAt)
+          throw new Error('任务已变化，请刷新后重新审核')
         orchestrator.action(draft, task, action, clock())
+        if (action === 'reject' && !feedback) throw new Error('驳回必须填写问题详情和修改建议')
+        if (action === 'reject') recordFeedback(draft, task, feedback!)
         return task
+      }),
+    updateFeedback: (id: string, input: Pick<ReviewFeedback, 'summary' | 'status'>): ReviewFeedback =>
+      transaction((draft) => {
+        const row = draft.feedback?.find(item => item.id === id)
+        if (!row) throw new Error('反馈不存在')
+        if (typeof input.summary !== 'string' || !input.summary.trim() || input.summary.length > 4000)
+          throw new Error('反馈摘要必填，最多 4000 字')
+        if (!['open', 'resolved', 'archived'].includes(input.status)) throw new Error('反馈状态无效')
+        Object.assign(row, { summary: input.summary.trim(), status: input.status, updatedAt: now() })
+        return row
       }),
     reconfigureTask: (id: string, configuration: TaskConfiguration): VideoTask =>
       transaction((draft) => {
@@ -309,9 +345,11 @@ export function createMockApi(options: Options = {}) {
         return task
       }),
     analyzeTopic: (id: string) => transaction((draft) => orchestrator.analyzeTopic(draft, id, clock())),
-    createArticle: (topicId: string): Article =>
+    createArticle: (topicId: string, options: ArticleCreation = {}): Article =>
       transaction((draft) => {
-        const topic = draft.topics.find((t) => t.id === topicId)
+        if (options.subject !== undefined && (!options.subject.trim() || options.subject.length > 2000))
+          throw new Error('自定义主题必填，最多 2000 字')
+        const topic = options.subject ? { title: options.subject.trim(), summary: options.subject.trim(), risk: '自定义主题，事实与来源待人工核实' } : draft.topics.find((t) => t.id === topicId)
         if (!topic) throw new Error('话题不存在')
         const model = draft.models.find((m) => m.enabled && m.capability === 'LLM')
         const workflow = draft.workflows.find((w) => w.active && isTextWorkflow(w.type))
@@ -319,7 +357,8 @@ export function createMockApi(options: Options = {}) {
         if (!workflow) throw new Error('没有可用的文本工作流')
         assertEnabled(draft, model.id, workflow.id)
         const task = createTask(
-          {
+          withSeries(draft, {
+            seriesId: options.seriesId,
             title: topic.title,
             theme: topic.summary,
             type: '文章',
@@ -331,19 +370,20 @@ export function createMockApi(options: Options = {}) {
             modelId: model.id,
             workflowId: workflow.id,
             scenario: 'normal',
-          },
+          }),
           'article',
         )
+        applyFeedback(draft, task)
         orchestrator.submit(draft, task)
         task.createdAt = task.updatedAt = new Date(clock()).toISOString()
         task.estimated = ((task.stages.length - 1) * draft.settings.stageDuration) / 1000
         const article: Article = {
           id: uid('article'),
-          topicId,
+          topicId: options.subject ? '' : topicId,
           taskId: task.id,
           title: topic.title,
           outline: '一、话题概述\n二、可能影响\n三、事实核验',
-          body: `# ${topic.title}\n\n${topic.summary}\n\n## AI 推断（Mock）\n可从实际使用场景出发，比较收益与限制。\n\n## 待核实\n${topic.risk}\n\n本文为本地模板初稿，尚未发布。`,
+          body: `# ${topic.title}\n\n${topic.summary}\n\n${task.request.seriesContext ?? ''}\n\n${task.request.feedback?.context ?? ''}\n\n## AI 推断（Mock）\n围绕主题梳理背景、关键问题与不同观点。\n\n## 待核实\n${topic.risk}\n\n本文为本地模板初稿，尚未发布。`,
           platform: '微信公众号',
           status: 'draft',
           updatedAt: now(),

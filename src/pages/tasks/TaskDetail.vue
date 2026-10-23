@@ -294,6 +294,10 @@ function isJson(value: string | undefined) {
 </script>
 
 <template>
+  <section v-if="task" class="panel">
+    <h3>内容系列：{{ store.db.series?.find(row => row.id === task?.seriesId)?.name || (task.seriesId ? '已关联系列' : '未关联') }}</h3>
+    <pre v-if="task.request.seriesContext" style="white-space:pre-wrap">{{ task.request.seriesContext }}</pre>
+  </section>
   <main class="page-stack detail">
     <PageHeader
       :title="task?.title || '任务详情'"
@@ -455,18 +459,7 @@ function isJson(value: string | undefined) {
             aria-describedby="approve-reason"
             @click="act('approve')"
           >人工通过</a-button>
-          <a-popconfirm
-            title="确认驳回并保留内容待返工？"
-            :disabled="!!reviewReason('reject')"
-            @confirm="act('reject')"
-          >
-            <a-button
-              danger
-              :loading="busy === 'reject'"
-              :disabled="!!reviewReason('reject')"
-              aria-describedby="reject-reason"
-            >驳回</a-button>
-          </a-popconfirm>
+          <a href="#review-preview">驳回 / 要求修改：填写预览中的审核问题表单</a>
         </div>
         <p id="approve-reason" role="status">{{ reviewReason('approve') || '可人工通过：审核材料与质量、安全检查已就绪。' }}</p>
         <p id="reject-reason" role="status">{{ reviewReason('reject') || '可驳回：保留已保存内容、日志及执行记录，等待人工返工。' }}</p>

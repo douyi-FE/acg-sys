@@ -27,6 +27,7 @@ model User {
   role                Role @relation(fields: [roleId], references: [id])
   sessions            RefreshSession[]
   tasks               Task[]
+  series              ContentSeries[]
   executions          Execution[]
   assets              Asset[]
   createdAt           DateTime @default(now())
@@ -88,6 +89,8 @@ model Task {
   userId         String
   user           User @relation(fields: [userId], references: [id])
   title          String
+  seriesId       String?
+  series         ContentSeries? @relation(fields: [seriesId], references: [id], onDelete: Restrict)
   kind           String @default("video")
   status         String @default("QUEUED")
   progress       Float @default(0)
@@ -114,9 +117,46 @@ model Task {
   isPublic       Boolean @default(false)
   executions     Execution[]
   assets         Asset[]
+  feedback       ReviewFeedback[]
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   @@index([userId, createdAt])
+}
+
+model ContentSeries {
+  id          String @id @default(cuid())
+  userId      String
+  user        User @relation(fields: [userId], references: [id])
+  name        String @db.VarChar(100)
+  description String @db.Text
+  style       String @db.VarChar(500)
+  coverUrl    String? @db.VarChar(2048)
+  avatarUrl   String? @db.VarChar(2048)
+  tasks       Task[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  @@index([userId, updatedAt])
+}
+
+// Original issue fields are immutable; summary/status are managed independently.
+model ReviewFeedback {
+  id           String @id @default(cuid())
+  userId       String
+  reviewerId   String
+  taskId       String
+  task         Task @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  kind         String @db.VarChar(16)
+  seriesId     String?
+  category     String @db.VarChar(32)
+  severity     String @db.VarChar(16)
+  detail       String @db.Text
+  correction   String @db.Text
+  summary      String @db.Text
+  status       String @default("open") @db.VarChar(16)
+  appliedCount Int @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  @@index([userId, kind, seriesId, status])
 }
 
 model AIService {

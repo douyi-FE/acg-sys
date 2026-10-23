@@ -18,6 +18,7 @@ const nav = computed(() => [
   { label: 'AI 视频工厂', path: '/video', icon: VideoCameraOutlined },
   { label: 'AI 热点工厂', path: '/hot-topics', icon: FireOutlined },
   { label: '任务中心', path: '/tasks', icon: UnorderedListOutlined },
+  { label: '内容系列', path: '/series', icon: UnorderedListOutlined },
   { label: '内容资产', path: '/assets', icon: PictureOutlined },
   { label: '工作流', path: '/workflows', icon: DeploymentUnitOutlined },
   { label: 'ComfyUI引擎', path: '/comfyui', icon: ThunderboltOutlined },
@@ -53,7 +54,7 @@ const go = (path: string) => { router.push(path); drawer.value = false }
           <router-link v-if="auth.can('assets.read')" to="/assets">视频素材 / 成片</router-link>
         </div>
         <div v-if="route.path.startsWith('/hot-topics') || route.path.startsWith('/articles') || route.path === '/publishing'" class="production-subnav">
-          <router-link to="/hot-topics">热点 / 分析 / 选题</router-link>
+          <router-link to="/hot-topics">系列项目</router-link>
           <router-link to="/articles">文章库</router-link>
           <router-link v-if="auth.can('assets.read')" to="/assets">内容配图</router-link>
           <router-link to="/publishing">发布与交付</router-link>

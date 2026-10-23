@@ -4,7 +4,7 @@ export function routePermission(path: string): string | undefined {
   const resource = path.split('/')[1] || 'dashboard'
   const resources: Record<string, string> = {
     dashboard: 'workspace', video: 'tasks', engine: 'providers', comfyui: 'executions',
-    'hot-topics': 'workspace', articles: 'workspace', publishing: 'workspace',
+    'hot-topics': 'workspace', articles: 'workspace', publishing: 'workspace', series: 'workspace',
     settings: 'providers', 'ai-services': 'providers', analytics: 'workspace',
   }
   return `${resources[resource] ?? resource}.read`

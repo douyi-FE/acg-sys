@@ -1,19 +1,40 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useFactoryStore } from '../../stores/factory'
 import PageHeader from '../../components/PageHeader.vue'
+import SeriesBrowser from '../../components/SeriesBrowser.vue'
+import StatusBadge from '../../components/StatusBadge.vue'
+import { useRoute } from 'vue-router'
+import { TASK_STATUS_LABELS } from '../../types'
+defineProps<{ embedded?: boolean }>()
 const store = useFactoryStore()
+const route = useRoute()
 const query = ref('')
 const status = ref('')
+watch(() => route.query.series, () => { query.value = ''; status.value = '' })
+const taskById = computed(() => new Map(store.db.tasks.map(task => [task.id, task])))
+const standaloneTasks = computed(() => store.db.tasks.filter(task =>
+  task.kind === 'article' && !store.db.articles.some(article => article.taskId === task.id)))
+const projects = computed(() => [
+  ...store.db.articles.map(article => ({ seriesId: taskById.value.get(article.taskId)?.seriesId })),
+  ...standaloneTasks.value,
+])
+function inSeries(seriesId?: string | null) {
+  return route.query.series === '__none' ? !seriesId : seriesId === route.query.series
+}
 const articles = computed(() =>
   store.db.articles.filter(
-    (a) => a.title.includes(query.value) && (!status.value || a.status === status.value),
+    (a) => inSeries(taskById.value.get(a.taskId)?.seriesId) &&
+      a.title.toLowerCase().includes(query.value.trim().toLowerCase()) && (!status.value || a.status === status.value),
   ),
 )
+const tasks = computed(() => standaloneTasks.value.filter(task => inSeries(task.seriesId) &&
+  task.title.toLowerCase().includes(query.value.trim().toLowerCase()) && (!status.value || task.status === status.value)))
 </script>
 <template>
   <div class="page-stack">
     <PageHeader
+      v-if="!embedded"
       title="文章库"
       eyebrow="EDITORIAL WORKSPACE"
       description="所有选题、提纲、正文和核验记录集中保存。"
@@ -21,11 +42,13 @@ const articles = computed(() =>
         ><a-button type="primary">从热点创建文章</a-button></router-link
       ></PageHeader
     >
+    <SeriesBrowser :items="projects" unit="个文章项目" :create-kind="embedded ? 'article' : undefined">
     <div class="filters">
       <a-input
         v-model:value="query"
         allow-clear
         placeholder="搜索文章标题"
+        aria-label="搜索文章项目"
       /><a-select
         v-model:value="status"
         :options="[
@@ -33,11 +56,13 @@ const articles = computed(() =>
           { value: 'draft', label: '草稿' },
           { value: 'review', label: '核验中' },
           { value: 'approved', label: '已人工审核' },
+          ...Object.entries(TASK_STATUS_LABELS).map(([value, label]) => ({ value, label: `生产任务 · ${label}` })),
         ]"
       />
     </div>
+    <p class="muted">{{ articles.length + tasks.length }} 个结果 · 草稿与其生产任务计为同一个项目</p>
     <section
-      v-if="articles.length"
+      v-if="articles.length || tasks.length"
       class="article-grid"
     >
       <article
@@ -59,6 +84,12 @@ const articles = computed(() =>
           ><router-link :to="`/tasks/${article.taskId}`">生产进度 →</router-link>
         </div>
       </article>
+      <article v-for="task in tasks" :key="task.id" class="panel">
+        <span class="eyebrow">文章生产任务 · 暂无编辑器草稿</span>
+        <h2>{{ task.title }}</h2>
+        <StatusBadge :status="task.status" />
+        <div class="actions"><router-link :to="`/tasks/${task.id}`">查看生产进度与内容 →</router-link></div>
+      </article>
     </section>
     <div
       v-else
@@ -68,6 +99,7 @@ const articles = computed(() =>
       <p>从热点分析创建一份草稿，开始内容生产。</p>
       <router-link to="/hot-topics">前往热点工厂 →</router-link>
     </div>
+    </SeriesBrowser>
   </div>
 </template>
 <style scoped>

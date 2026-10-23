@@ -7,7 +7,7 @@ export function taskProjection(user: RequestUser, row: Task): Task {
     id: row.id, title: row.title, kind: row.kind, status: row.status, progress: row.progress,
     isPublic: row.isPublic, createdAt: row.createdAt, updatedAt: row.updatedAt,
     userId: '', stageIndex: 0, stages: [], request: {}, metadata: null, modelId: null, workflowId: null,
-    pipelineId: null, script: '', previousScript: '', characters: [], shots: [], quality: null,
+    pipelineId: null, seriesId: null, script: '', previousScript: '', characters: [], shots: [], quality: null,
     logs: [], cover: '', elapsed: 0, estimated: 0, retries: 0, approved: false, error: null,
   }
 }

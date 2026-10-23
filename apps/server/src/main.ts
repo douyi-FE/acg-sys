@@ -13,6 +13,8 @@ async function bootstrap() {
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }))
   app.useGlobalFilters(new ApiExceptionFilter())
   app.useGlobalInterceptors(new DataInterceptor())
-  await app.listen(Number(process.env.PORT || 8060))
+  // Match the development launcher's port probe and Vite proxy target.
+  // Bind loopback by default. Container deployments explicitly set HOST=0.0.0.0.
+  await app.listen(Number(process.env.PORT || 8060), process.env.HOST || '127.0.0.1')
 }
 void bootstrap()

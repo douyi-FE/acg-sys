@@ -52,6 +52,7 @@ export function createTask(request: VideoRequest, kind: VideoTask['kind'] = 'vid
   return {
     id: uid(kind),
     title: request.title,
+    seriesId: request.seriesId,
     kind,
     status: 'QUEUED',
     progress: 0,
@@ -80,6 +81,8 @@ export function createTask(request: VideoRequest, kind: VideoTask['kind'] = 'vid
 export function createSeed(): Database {
   return {
     version: 3,
+    series: [],
+    feedback: [],
     tasks: [],
     articles: [],
     assets: [],

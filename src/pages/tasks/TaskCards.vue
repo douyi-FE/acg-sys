@@ -11,15 +11,17 @@ import { allowedActions, reviewActionReason } from '../../services/pipeline'
 import { useAuthStore } from '../../stores/auth'
 import { isMockMode } from '../../api/mode'
 
-const props = defineProps<{ videoOnly?: boolean }>()
+const props = defineProps<{ videoOnly?: boolean; seriesFilter?: string }>()
 const route = useRoute()
 const store = useFactoryStore()
 const auth = useAuthStore()
 const search = ref('')
+const series = ref(props.seriesFilter ?? (typeof route.query.series === 'string' ? route.query.series : ''))
 const status = ref<TaskStatus | ''>((route.query.status as TaskStatus | undefined) ?? '')
 const kind = ref((route.query.kind as string | undefined) ?? '')
 const todayOnly = computed(() => route.query.date === 'today')
 const pending = ref<Record<string, boolean>>({})
+const seriesNames = computed(() => new Map((store.db.series ?? []).map(row => [row.id, row.name])))
 const previewId = ref('')
 const previewMode = ref<'core' | 'delivery' | 'review'>('core')
 const previewTask = computed(() => store.db.tasks.find(task => task.id === previewId.value))
@@ -37,6 +39,7 @@ const tasks = computed(() =>
     .filter(
       (task: VideoTask) =>
         (!props.videoOnly || task.kind === 'video') &&
+        (!series.value || (series.value === '__none' ? !task.seriesId : task.seriesId === series.value)) &&
         (!kind.value || task.kind === kind.value) &&
         (!status.value || task.status === status.value) &&
         (!todayOnly.value || new Date(task.createdAt).toDateString() === new Date().toDateString()) &&
@@ -46,7 +49,8 @@ const tasks = computed(() =>
     .sort((a: VideoTask, b: VideoTask) => b.createdAt.localeCompare(a.createdAt)),
 )
 const base = computed(() =>
-  store.db.tasks.filter((task: VideoTask) => !props.videoOnly || task.kind === 'video'),
+  store.db.tasks.filter((task: VideoTask) => (!props.videoOnly || task.kind === 'video') &&
+    (!props.seriesFilter || (props.seriesFilter === '__none' ? !task.seriesId : task.seriesId === props.seriesFilter))),
 )
 const activeCount = computed(
   () => base.value.filter((task: VideoTask) => ['QUEUED', 'RUNNING'].includes(task.status)).length,
@@ -113,9 +117,13 @@ async function review(action: 'approve' | 'reject') {
 function progress(task: VideoTask) {
   return Math.max(0, Math.min(100, Number(task.progress) || 0))
 }
+function seriesLabel(task: VideoTask) {
+  return task.seriesId ? seriesNames.value.get(task.seriesId) || '已关联系列' : '未关联系列'
+}
 </script>
 
 <template>
+  <a-select v-if="!seriesFilter" v-model:value="series" aria-label="筛选内容系列" style="width:240px" :options="[{ value: '', label: '全部系列' }, { value: '__none', label: '未关联系列' }, ...(store.db.series ?? []).map(row => ({ value: row.id, label: row.name }))]" />
   <div class="page-stack">
     <div class="metrics">
       <div class="panel metric">
@@ -169,7 +177,7 @@ function progress(task: VideoTask) {
         <table class="task-table">
           <thead>
             <tr>
-              <th>任务</th>
+              <th class="task-column">任务</th>
               <th class="type-column">类型</th>
               <th>状态</th>
               <th>进度</th>
@@ -183,8 +191,12 @@ function progress(task: VideoTask) {
           :key="task.id"
           class="task-row"
         >
-          <td>
+          <td class="task-column">
             <RouterLink class="task-title" :to="`/tasks/${task.id}`">{{ task.title || '未命名任务' }}</RouterLink>
+            <span class="task-series">
+              <span class="task-series-label">系列</span>
+              <span class="task-series-name" :title="seriesLabel(task)">{{ seriesLabel(task) }}</span>
+            </span>
             <span class="identifier">{{ task.id }}</span>
             <span v-if="task.error" class="error">{{ task.error }}</span>
           </td>
@@ -196,7 +208,8 @@ function progress(task: VideoTask) {
               :status="task.status === 'FAILED' ? 'exception' : undefined" />
           </td>
           <td class="muted">{{ task.updatedAt }}</td>
-          <td class="row-actions">
+          <td class="actions-column">
+            <div class="row-actions task-row-actions">
             <a-button type="text" v-if="task.status === 'REVIEWING' || task.status === 'SUCCESS'"
               @click="openPreview(task)">预览</a-button>
             <a-button type="text" v-if="task.status === 'SUCCESS'" @click="openDelivery(task)">下载</a-button>
@@ -228,6 +241,7 @@ function progress(task: VideoTask) {
               @click="act(task, 'wait')"
               >继续等待</a-button
             >
+            </div>
           </td>
         </tr>
           </tbody>
@@ -252,7 +266,7 @@ function progress(task: VideoTask) {
         <TaskReviewPreview
           :task="previewTask"
           :display-mode="previewMode === 'review'
-            ? (previewTask.status === 'SUCCESS' ? 'delivery' : 'core')
+            ? (previewTask.status === 'SUCCESS' && previewTask.approved ? 'delivery' : 'core')
             : previewMode"
         />
         <section v-if="previewMode === 'review' && previewTask.status === 'REVIEWING'" class="list-review-actions" data-testid="list-review-actions">
@@ -261,9 +275,7 @@ function progress(task: VideoTask) {
           <p id="list-reject-reason">{{ reviewReason('reject') || '可驳回并保留内容，返回任务后继续返工。' }}</p>
           <div class="row-actions">
             <a-button type="primary" :disabled="!!reviewReason('approve')" @click="review('approve')">人工通过</a-button>
-            <a-popconfirm title="确认驳回并保留内容待返工？" :disabled="!!reviewReason('reject')" @confirm="review('reject')">
-              <a-button danger :disabled="!!reviewReason('reject')">驳回</a-button>
-            </a-popconfirm>
+            <span>驳回 / 要求修改：请填写上方「人工审核与历史防错」表单。</span>
             <RouterLink :to="`/tasks/${previewTask.id}`">进入详情处理</RouterLink>
           </div>
         </section>
@@ -351,8 +363,36 @@ function progress(task: VideoTask) {
   font-weight: 650;
   overflow-wrap: anywhere;
 }
+.task-column { min-width: 260px; }
+.task-title { line-height: 1.6; text-decoration: none; }
 .task-title:hover {
   color: #635bdb;
+}
+.task-series {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  margin-top: 8px;
+  color: #635bdb;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.task-series-label {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #f0edff;
+  color: #817ba2;
+  font-size: 11px;
+}
+.task-series-name {
+  min-width: 0;
+  overflow: hidden;
+  color: #5148bb;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .identifier {
   display: block;
@@ -375,6 +415,12 @@ function progress(task: VideoTask) {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+.task-row-actions {
+  display: grid;
+  grid-template-columns: repeat(2, 84px);
+  gap: 6px 8px;
+  width: 176px;
 }
 .row-actions a {
   color: inherit;
@@ -416,7 +462,10 @@ function progress(task: VideoTask) {
   color: #aaa6b8;
 }
 .actions-column {
-  min-width: 310px;
+  width: 208px;
+  min-width: 208px;
+  box-sizing: border-box;
+  white-space: normal;
 }
 .error {
   display: block;
@@ -561,7 +610,7 @@ function progress(task: VideoTask) {
     width: 100%;
   }
   .task-table {
-    min-width: 760px;
+    min-width: 980px;
   }
   .task-table th,
   .task-table td {

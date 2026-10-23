@@ -1,5 +1,6 @@
 import { Inject, Injectable, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common'
 import { DatabaseService, isDatabaseUnavailable } from '../database/database.service'
+import { feedbackContext } from '../common/feedback'
 import { AiError, AiTransport, classify, encryptSecret, validateBaseUrl, readBounded } from './transport'
 import { applyMapping, isJson, parseApiWorkflow, record } from './mapping'
 import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
@@ -321,14 +322,37 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
       const values: Record<string, unknown> = record(input.input) ? input.input : {}
       if (typeof values.prompt !== 'string' || !values.prompt.trim()) throw new AiError('INVALID_PROMPT')
     }
+    const values = { ...(record(input.input) ? input.input : {}) }
+    // Never accept a client-authored prevention snapshot.
+    delete values.feedback
+    delete values.feedbackContext
+    const feedback = task && ['video', 'article'].includes(task.kind)
+      ? await this.db.reviewFeedback.findMany({ where: {
+        userId: task.userId, kind: task.kind, status: 'open',
+        OR: [{ seriesId: null }, ...(task.seriesId ? [{ seriesId: task.seriesId }] : [])],
+      }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : []
+    const prevention = feedbackContext(feedback)
+    const context = task && record(task.request) && typeof task.request.seriesContext === 'string' ? task.request.seriesContext : ''
+    if (context || prevention) {
+      // Only explicit semantic prompt fields; never guess raw ComfyUI nodes.
+      const key = service.kind === 'COMFYUI'
+        ? ['prompt', 'positive_prompt', 'positive'].find(name => typeof values[name] === 'string')
+        : 'prompt'
+      if (!key) throw new AiError('SERIES_PROMPT_MAPPING_REQUIRED')
+      values[key] = `${values[key]}\n\n${[context, prevention].filter(Boolean).join('\n\n')}`
+    }
     const payload = service.kind === 'COMFYUI'
-      ? { promptGraph: applyMapping(workflow!.apiWorkflowJson, workflow!.mapping, record(input.input) ? input.input : {}) }
-      : json(input.input ?? {})
+      ? { promptGraph: applyMapping(workflow!.apiWorkflowJson, workflow!.mapping, values), feedback: json({ items: feedback, context: prevention, capturedAt: new Date().toISOString() }) }
+      : json({ ...values, feedback: { items: feedback, context: prevention, capturedAt: new Date().toISOString() } })
     const e = await this.db.$transaction(async tx => {
+      if (task) await tx.$queryRaw`SELECT id FROM Task WHERE id = ${task.id} FOR UPDATE`
       const t = task ?? await tx.task.create({ data: { userId: u.id, title: 'AI generation', kind: service.kind === 'COMFYUI' ? 'media' : 'text',
         stages: [], request: json(input), script: '', previousScript: '', characters: [], shots: [], logs: [] } })
       if (task && await tx.execution.count({ where: { taskId: t.id, status: { in: ['QUEUED', 'SUBMITTING', 'RUNNING', 'SUBMITTED', 'UNKNOWN_OUTCOME', 'POLLING_ERROR'] } } }))
         throw new AiError('TASK_ALREADY_ACTIVE')
+      if (feedback.length) await tx.reviewFeedback.updateMany({ where: { id: { in: feedback.map(row => row.id) } }, data: { appliedCount: { increment: 1 } } })
+      if (task) await tx.task.update({ where: { id: task.id }, data: { approved: false, status: 'QUEUED', error: null,
+        request: json({ ...(record(task.request) ? task.request : {}), feedback: { items: feedback, context: prevention, capturedAt: new Date().toISOString() } }) } })
       return tx.execution.create({ data: { taskId: t.id, userId: u.id, provider: service.kind, serviceId: service.id,
         workflowId: workflow?.id, workflowVersion: workflow?.version, modelId: input.modelId, input: payload } })
     })
@@ -376,7 +400,13 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
   async taskEvents(u: User, taskId: string) {
     const task = await this.db.task.findUnique({ where: { id: taskId } })
     if (!task || !owner(u, task, 'tasks')) throw new AiError('FORBIDDEN')
-    return this.db.execution.findMany({ where: { taskId }, orderBy: { createdAt: 'asc' } })
+    return this.db.execution.findMany({
+      where: {
+        taskId,
+        ...(u.permissions?.includes('executions.manage') ? {} : { userId: u.id }),
+      },
+      orderBy: { createdAt: 'asc' },
+    })
   }
   async events(u: User, executionId: string) {
     const e = await this.getExecution(u, executionId)

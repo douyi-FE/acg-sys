@@ -1,5 +1,6 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, Param, Patch, Post, Req } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
+import { ownedSeries, contextForSeries } from './series'
 import { DatabaseService } from '../database/database.service'
 import { RequirePermission, RequestUser } from '../common/permissions'
 import { assertOwner, bool, json, number, objectBody, text } from '../common/input'
@@ -11,6 +12,74 @@ type R = Request & { user: RequestUser }
 @Controller('api/tasks')
 export class TasksController {
   constructor(private db: DatabaseService) {}
+  @Get('feedback/history') @RequirePermission('tasks.read')
+  feedback(@Req() req: R) {
+    return this.db.reviewFeedback.findMany({ where: req.user.permissions.includes('tasks.manage') ? {} : { userId: req.user.id }, orderBy: { createdAt: 'desc' } })
+  }
+  @Patch('feedback/:feedbackId') @RequirePermission('tasks.update')
+  async updateFeedback(@Req() req: R, @Param('feedbackId') id: string, @Body() input: unknown) {
+    const body = objectBody(input, ['summary', 'status'])
+    const summary = text(body.summary, 'summary', 4000)
+    const status = text(body.status, 'status')
+    if (!['open', 'resolved', 'archived'].includes(status)) throw new BadRequestException('反馈状态无效')
+    return this.db.$transaction(async tx => {
+      const row = await tx.reviewFeedback.findUnique({ where: { id } })
+      assertOwner(req.user, row, 'tasks', true)
+      const updated = await tx.reviewFeedback.update({ where: { id }, data: { summary, status } })
+      await tx.auditLog.create({ data: { userId: req.user.id, action: 'feedback.update', targetId: id, metadata: { before: { summary: row!.summary, status: row!.status }, after: { summary, status } } } })
+      return updated
+    })
+  }
+  @Post(':id/review') @RequirePermission('tasks.update')
+  async review(@Req() req: R, @Param('id') id: string, @Body() input: unknown) {
+    const body = objectBody(input, ['action', 'feedback', 'updatedAt'])
+    const action = text(body.action, 'action')
+    if (!['approve', 'reject', 'revise'].includes(action)) throw new BadRequestException('审核操作无效')
+    const expected = text(body.updatedAt, 'updatedAt')
+    return this.db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM Task WHERE id = ${id} FOR UPDATE`
+      const task = await tx.task.findUnique({ where: { id } })
+      assertOwner(req.user, task, 'tasks', true)
+      if (!task || !['video', 'article'].includes(task.kind) || task.approved ||
+        !['SUCCESS', 'REVIEWING'].includes(task.status) || task.updatedAt.toISOString() !== expected)
+        throw new ConflictException('任务已变化或尚未完成生成，请刷新后审核')
+      if (await tx.execution.count({ where: { taskId: id, status: { in: ['QUEUED', 'SUBMITTING', 'RUNNING', 'SUBMITTED', 'UNKNOWN_OUTCOME', 'POLLING_ERROR'] } } }))
+        throw new ConflictException('任务仍有未结束的执行')
+      if (!await tx.execution.count({ where: { taskId: id, status: 'SUCCESS' } }))
+        throw new ConflictException('没有可审核的成功执行')
+      if (action === 'approve') {
+        const readable = req.user.permissions.includes('assets.read')
+        const asset = readable ? await tx.asset.findFirst({ where: {
+          taskId: id, storagePath: { not: null }, execution: { status: 'SUCCESS' },
+          type: task.kind === 'video' ? 'video' : 'text',
+          ...(req.user.permissions.includes('assets.manage') ? {} : { OR: [{ userId: req.user.id }, { isPublic: true }] }),
+        } }) : null
+        if (!asset) throw new ConflictException('缺少可访问的实际视频/文本资产，不能通过审核')
+      }
+      if (action !== 'approve') {
+        const issue = objectBody(body.feedback, ['category', 'severity', 'detail', 'correction', 'scope'])
+        const category = text(issue.category, 'category')
+        const severity = text(issue.severity, 'severity')
+        const detail = text(issue.detail, 'detail', 4000)
+        const correction = text(issue.correction, 'correction', 4000)
+        if (!['accuracy', 'continuity', 'style', 'safety', 'other'].includes(category) ||
+          !['minor', 'major', 'critical'].includes(severity) ||
+          !['kind', 'series'].includes(String(issue.scope ?? 'kind')) ||
+          (issue.scope === 'series' && !task.seriesId)) throw new BadRequestException('审核问题或范围无效')
+        await tx.reviewFeedback.create({ data: {
+          userId: task.userId, reviewerId: req.user.id, taskId: id, kind: task.kind,
+          seriesId: (issue.scope ?? (task.seriesId ? 'series' : 'kind')) === 'series' ? task.seriesId : null,
+          category, severity, detail, correction, summary: `${category}: ${correction}`,
+        } })
+      }
+      const updated = await tx.task.update({ where: { id }, data: {
+        approved: action === 'approve', status: action === 'approve' ? 'SUCCESS' : 'FAILED',
+        error: action === 'approve' ? null : '人工审核要求修改；参见审核反馈',
+      } })
+      await tx.auditLog.create({ data: { userId: req.user.id, action: `tasks.review.${action}`, targetId: id } })
+      return taskProjection(req.user, updated)
+    })
+  }
   @Get() @RequirePermission('tasks.read')
   async list(@Req() req: R) {
     const rows = await this.db.task.findMany({ where: req.user.permissions.includes('tasks.manage') ? {} : { OR: [{ userId: req.user.id }, { isPublic: true }] }, orderBy: { updatedAt: 'desc' }, take: 200 })
@@ -24,7 +93,10 @@ export class TasksController {
   }
   @Post() @RequirePermission('tasks.create')
   async create(@Req() req: R, @Body() input: unknown) {
-    const body = objectBody(input, ['title', 'kind', 'request', 'modelId', 'workflowId', 'pipelineId'])
+    const body = objectBody(input, ['title', 'kind', 'request', 'modelId', 'workflowId', 'pipelineId', 'seriesId'])
+    const rawRequest = body.request ?? {}
+    const request = objectBody(rawRequest, Object.keys(rawRequest as object))
+    if ('seriesId' in request || 'seriesContext' in request || 'feedback' in request) throw new BadRequestException('系列和反馈上下文只能由服务端生成')
     const title = text(body.title, 'title')
     const kind = body.kind === undefined ? 'video' : text(body.kind, 'kind')
     if (!['video', 'article'].includes(kind)) throw new BadRequestException('不支持的任务类型')
@@ -35,8 +107,10 @@ export class TasksController {
     if (workflowId && !await this.db.workflow.findFirst({ where: { id: workflowId, status: 'ACTIVE' } })) throw new BadRequestException('工作流不可用')
     if (pipelineId && !await this.db.pipeline.findFirst({ where: { id: pipelineId, enabled: true } })) throw new BadRequestException('流水线不可用')
     return this.db.$transaction(async tx => {
+      const series = body.seriesId === undefined ? undefined : await ownedSeries(tx, req.user.id, body.seriesId)
       const task = await tx.task.create({ data: {
-        userId: req.user.id, title, kind, request: json(body.request ?? {}), modelId, workflowId, pipelineId,
+        userId: req.user.id, title, kind, seriesId: series?.id,
+        request: json({ ...request, ...(series ? { seriesContext: contextForSeries(series) } : {}) }), modelId, workflowId, pipelineId,
         stages: [{ key: 'GENERATE', name: '真实生成', status: 'pending', duration: 0, input: '', output: '', prompt: '', model: modelId || '', workflow: workflowId || '', seed: 0 }],
         characters: [], shots: [], logs: [], script: '', previousScript: '',
       } })

@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useFactoryStore } from '../../stores/factory'
 import PageHeader from '../../components/PageHeader.vue'
+import SeriesPicker from '../../components/SeriesPicker.vue'
 import type { AIModel, VideoRequest, Workflow } from '../../types'
 import { useFieldValidation, required, numberRange } from '../../composables/fieldValidation'
 const { vField, validateFields } = useFieldValidation()
 
 const store = useFactoryStore()
 const router = useRouter()
+const route = useRoute()
 const busy = ref(false)
 const requestError = ref('')
 const form = reactive<VideoRequest>({
@@ -24,6 +26,9 @@ const form = reactive<VideoRequest>({
   workflowId: '',
   scenario: 'normal',
 })
+watch(() => route.query.seriesId, value => {
+  form.seriesId = typeof value === 'string' && value !== '__none' ? value || undefined : undefined
+}, { immediate: true })
 // Match service eligibility: Video capability + enabled. Mock does not require a live connection.
 const models = computed(() =>
   store.db.models.filter((model: AIModel) => model.enabled && model.capability === 'Video'),
@@ -96,6 +101,7 @@ async function submit() {
     >
       <RouterLink to="/video"><a-button :disabled="busy">返回视频工厂</a-button></RouterLink>
     </PageHeader>
+    <SeriesPicker v-model="form.seriesId" />
     <a-alert
       show-icon
       type="info"

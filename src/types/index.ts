@@ -13,6 +13,33 @@ export function taskStatusLabel(status: TaskStatus | string): string {
   return TASK_STATUS_LABELS[status as TaskStatus] ?? status
 }
 export type VideoTaskStatus = TaskStatus
+export interface ContentSeries { id: string; name: string; description: string; style: string; coverUrl?: string | null; avatarUrl?: string | null; createdAt: string; updatedAt: string }
+export interface VideoRequest { seriesId?: string; seriesContext?: string }
+export interface VideoTask { seriesId?: string | null }
+export interface Database { series?: ContentSeries[] }
+export interface ArticleCreation { seriesId?: string; subject?: string }
+export interface ReviewIssue {
+  category: 'accuracy' | 'continuity' | 'style' | 'safety' | 'other'
+  severity: 'minor' | 'major' | 'critical'
+  detail: string
+  correction: string
+  scope?: 'kind' | 'series'
+}
+export interface ReviewFeedback extends Omit<ReviewIssue, 'scope'> {
+  id: string
+  kind: 'video' | 'article'
+  taskId: string
+  seriesId?: string | null
+  summary: string
+  status: 'open' | 'resolved' | 'archived'
+  createdAt: string
+  updatedAt: string
+  appliedCount: number
+}
+export interface VideoRequest {
+  feedback?: { items: ReviewFeedback[]; context: string; capturedAt: string }
+}
+export interface Database { feedback?: ReviewFeedback[] }
 export type StageKey = 'SCRIPT' | 'CHARACTER' | 'STORYBOARD' | 'PROMPT' | 'IMAGE' | 'VIDEO' | 'AUDIO' | 'SUBTITLE' | 'COMPOSE' | 'QA' | 'PUBLISH'
 export interface QualityResult { score: number; passed: boolean; threshold: number; criteria: { name: string; score: number; passed: boolean; reason: string }[]; suggestions: string[] }
 export interface TaskLog { id: string; time: string; level: 'info' | 'error' | 'warn'; message: string }

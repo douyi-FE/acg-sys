@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { serverRequest } from '../../api/session'
 import { generateStream, readEventStream, type ServerEvent } from '../../api/stream'
 import { segment } from '../../api/http'
 import { useAuthStore } from '../../stores/auth'
 import PageHeader from '../../components/PageHeader.vue'
+import SeriesPicker from '../../components/SeriesPicker.vue'
+const seriesId = ref<string>()
+const route = useRoute()
+watch(() => route.query.seriesId, value => {
+  seriesId.value = typeof value === 'string' && value !== '__none' ? value || undefined : undefined
+}, { immediate: true })
 import AuthorizedAsset from '../../components/AuthorizedAsset.vue'
 import { useFieldValidation, required, numberRange } from '../../composables/fieldValidation'
 const { vField, validateFields } = useFieldValidation()
@@ -25,7 +32,7 @@ function fieldError(field: Field & { name: string }) {
   return typeof value === 'string' ? (field.required ? required(value, field.label || field.name) : undefined) : '请输入文本'
 }
 const auth = useAuthStore()
-const kind = ref('comfy')
+const kind = ref(route.query.kind === 'article' ? 'llm' : 'comfy')
 const services = ref<Service[]>([])
 const models = ref<Model[]>([])
 const workflows = ref<Workflow[]>([])
@@ -35,6 +42,10 @@ const workflowId = ref('')
 const title = ref('')
 const prompt = ref('')
 const purpose = ref('article')
+watch(() => route.query.kind, value => {
+  kind.value = value === 'article' ? 'llm' : 'comfy'
+  if (value === 'article') purpose.value = 'article'
+})
 const format = ref('text')
 const values = ref<Record<string, string | number | boolean>>({})
 const task = ref<Task>()
@@ -86,7 +97,7 @@ async function discover() {
   busy.value = true; error.value = ''
   try {
     const [s, m, w] = await Promise.all([
-      serverRequest<Service[]>('/llm/services'),
+      serverRequest<Service[]>('/providers'),
       serverRequest<Model[]>('/llm/models'),
       serverRequest<Workflow[]>('/workflows'),
     ])
@@ -96,7 +107,12 @@ async function discover() {
 }
 async function refreshStatus() {
   try {
-    if (execution.value) execution.value = await serverRequest<Execution>(`/comfyui/executions/${segment(execution.value.id)}/status`)
+    if (execution.value) {
+      const endpoint = kind.value === 'comfy'
+        ? `/comfyui/executions/${segment(execution.value.id)}/status`
+        : `/executions/${segment(execution.value.id)}`
+      execution.value = await serverRequest<Execution>(endpoint)
+    }
     if (task.value) {
       task.value = await serverRequest<Task>(`/tasks/${segment(task.value.id)}`)
     }
@@ -108,11 +124,12 @@ async function submit() {
   busy.value = true; error.value = ''; events.value = []; execution.value = undefined; taskEvents.value = undefined
   controller = new AbortController()
   try {
-    task.value = await serverRequest<Task>('/tasks', 'POST', { title: title.value, request: { kind: kind.value, purpose: purpose.value } }, controller.signal)
+    task.value = await serverRequest<Task>('/tasks', 'POST', { title: title.value, seriesId: seriesId.value, kind: kind.value === 'llm' && purpose.value === 'article' ? 'article' : 'video', request: { kind: kind.value, purpose: purpose.value } }, controller.signal)
     const body = {
       taskId: task.value.id, serviceId: serviceId.value,
-      ...(kind.value === 'comfy' ? { workflowId: workflowId.value, workflowVersion: selectedWorkflow.value?.version } : { modelId: modelId.value }),
-      input: kind.value === 'comfy' ? values.value : { prompt: prompt.value, purpose: purpose.value, mode: format.value === 'json' ? 'json' : 'text' },
+      ...(kind.value === 'comfy'
+        ? { workflowId: workflowId.value, workflowVersion: selectedWorkflow.value?.version, input: values.value }
+        : { modelId: modelId.value, prompt: prompt.value, mode: format.value === 'json' ? 'json' : 'ordinary' }),
     }
     if (kind.value !== 'comfy' && format.value === 'stream') {
       let completed = false
@@ -138,7 +155,13 @@ async function submit() {
 async function cancel() {
   controller?.abort()
   if (!execution.value) return
-  try { await serverRequest(`/comfyui/executions/${segment(execution.value.id)}/cancel`, 'POST'); await refreshStatus() }
+  try {
+    const endpoint = kind.value === 'comfy'
+      ? `/comfyui/executions/${segment(execution.value.id)}/cancel`
+      : `/llm/executions/${segment(execution.value.id)}/cancel`
+    await serverRequest(endpoint, 'POST')
+    await refreshStatus()
+  }
   catch (cause) { error.value = cause instanceof Error ? cause.message : '取消失败' }
 }
 onMounted(discover)
@@ -149,6 +172,8 @@ onBeforeUnmount(() => { controller?.abort(); eventController?.abort() })
     <PageHeader title="真实内容创作" description="使用后端发现的服务、模型和工作流。后端不可用时停止，不切换 Mock 或浏览器直连。" />
     <a-alert v-if="error" type="error" :message="error" />
     <section class="panel creation-form">
+      <SeriesPicker v-model="seriesId" />
+      <a-alert v-if="kind === 'llm' && purpose === 'article'" type="info" message="真实文章生成保存为任务与文本资产，暂不支持文章草稿库和编辑器存储。" />
       <label>创作类型<a-select v-model:value="kind" :options="[{value:'comfy',label:'ComfyUI 图像 / 视频 / 音频'}, {value:'llm',label:'LLM 文章 / 剧本 / Prompt'}]" /></label>
       <label v-field="required(title, '任务名称')">任务名称<a-input v-model:value="title" /></label>
       <label v-field="availableServices.some(row => row.id === serviceId) ? undefined : '请选择可用后端服务'">后端服务<a-select v-model:value="serviceId" :options="availableServices.map(row => ({value:row.id,label:row.name}))" /></label>
@@ -169,7 +194,7 @@ onBeforeUnmount(() => { controller?.abort(); eventController?.abort() })
         <label>返回格式<a-select v-model:value="format" :options="[{value:'text',label:'普通文本'},{value:'json',label:'JSON'},{value:'stream',label:'SSE Stream'}]" /></label>
         <label v-field="required(prompt, '提示词') || (prompt.length > 100000 ? '提示词最多 100000 字' : undefined)">提示词<a-textarea v-model:value="prompt" :rows="6" /></label>
       </template>
-      <div class="actions"><a-button type="primary" :loading="busy" :disabled="!auth.can('executions.create')" @click="submit">提交后端执行</a-button><a-button :disabled="busy" @click="discover">重新发现</a-button><a-button v-if="busy || execution" @click="cancel">取消</a-button></div>
+      <div class="actions"><a-button type="primary" :loading="busy" :disabled="!auth.can('executions.create') || !auth.can('tasks.create')" @click="submit">提交后端执行</a-button><a-button :disabled="busy" @click="discover">重新发现</a-button><a-button v-if="busy || execution" @click="cancel">取消</a-button></div>
     </section>
     <section v-if="task" class="panel">
       <h2>后端任务与执行</h2><p>Task {{ task.id }} · {{ task.status }}</p>

@@ -3,6 +3,9 @@ import { renderToString } from 'vue/server-renderer'
 import { createPinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import TaskReviewPreview from '../../src/components/TaskReviewPreview.vue'
+import SeriesPage from '../../src/pages/series/SeriesPage.vue'
+import { useAuthStore } from '../../src/stores/auth'
+import type { ReviewFeedback } from '../../src/types'
 import { useFactoryStore } from '../../src/stores/factory'
 import { createMockApi } from '../../src/services/mock'
 import { assetBlob, clearToken, setToken } from '../../src/api/session'
@@ -13,6 +16,40 @@ afterEach(() => {
 })
 
 describe('saved review material', () => {
+  it.each([true, false])('renders series/kind summaries and permission-gated controls (editable=%s)', async editable => {
+    const pinia = createPinia()
+    const store = useFactoryStore(pinia)
+    const auth = useAuthStore(pinia)
+    vi.spyOn(auth, 'can').mockImplementation(permission => permission === 'tasks.update' && editable)
+    store.db.series = [{ id: 'series-a', name: '系列甲', description: '背景', style: '客观', createdAt: '', updatedAt: '' }]
+    const row: ReviewFeedback = {
+      id: 'f1', taskId: 'source/one', seriesId: 'series-a', kind: 'video',
+      category: 'accuracy', severity: 'major', status: 'open', summary: '统一核实日期',
+      detail: '日期有误', correction: '核对日期', createdAt: '', updatedAt: '', appliedCount: 2,
+    }
+    store.db.feedback = [row, { ...row, id: 'f2', taskId: 'source-two', appliedCount: 3 },
+      { ...row, id: 'f3', kind: 'article', summary: '文章独立摘要', status: 'resolved' },
+      { ...row, id: 'f4', seriesId: null, summary: '通用摘要', status: 'archived' }]
+    const app = createSSRApp(SeriesPage)
+    app.use(pinia)
+    for (const name of ['ACard', 'ASpace', 'ATag', 'AButton', 'ATextarea', 'AInput', 'AEmpty', 'AAlert'])
+      app.component(name, { template: '<div><slot /></div>' })
+    app.component('AModal', { template: '<div />' })
+    app.component('RouterLink', { props: ['to'], template: '<a :href="to"><slot /></a>' })
+    try {
+      const html = await renderToString(app)
+      expect(html).toContain('系列问题汇总')
+      expect(html).toContain('视频 · 1 项汇总 / 2 条问题 / 2 条待解决')
+      expect(html).toContain('图文 · 1 项汇总 / 1 条问题 / 0 条待解决')
+      expect(html).toContain('累计应用 5 次')
+      expect(html).toContain('/tasks/source%2Fone')
+      expect(html).toContain('文章独立摘要')
+      expect(html).toContain('通用摘要')
+      expect(html.includes('保存摘要')).toBe(editable)
+      expect(html.includes('标记已解决')).toBe(editable)
+      expect(html.includes('重新启用')).toBe(editable)
+    } finally { store.dispose() }
+  })
   it('uses the full persisted linked article, escapes HTML, and invalidates changed reviews', async () => {
     const data = new Map<string, string>()
     let time = Date.now()
@@ -54,7 +91,7 @@ describe('saved review material', () => {
     app.component('RouterLink', { template: '<span><slot /></span>' })
     app.component('AButton', { template: '<button><slot /></button>' })
     const html = await renderToString(app)
-    expect(html).toContain('class="panel review-preview"')
+    expect(html).toMatch(/class="[^"]*\bpanel\b[^"]*\breview-preview\b[^"]*"/)
     expect(html).toContain('aria-labelledby="review-heading"')
     expect(html).toContain('id="review-heading"')
     expect(html).toContain(article.title)

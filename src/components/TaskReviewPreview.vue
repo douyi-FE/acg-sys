@@ -10,6 +10,7 @@ import { assetBlob } from '../api/session'
 import AuthorizedAsset from './AuthorizedAsset.vue'
 import SafeMarkdown from './SafeMarkdown.vue'
 import JsonCode from './JsonCode.vue'
+import ReviewFeedbackPanel from './ReviewFeedbackPanel.vue'
 
 const props = withDefaults(defineProps<{
   task: VideoTask
@@ -165,6 +166,7 @@ const shotFields = [
       >
     </header>
     <h2 v-else id="review-heading">{{ task.title }}</h2>
+    <ReviewFeedbackPanel v-if="displayMode !== 'delivery'" :key="task.id" :task="task" :dirty="dirty" />
     <div v-if="displayMode === 'full'" class="review-meta">
       <span>当前阶段 {{ task.stages[task.stageIndex]?.name || '暂无阶段' }}</span
       ><span>更新于 {{ task.updatedAt }}</span
@@ -191,6 +193,10 @@ const shotFields = [
     </p>
 
     <template v-if="task.kind === 'article' && displayMode !== 'delivery'">
+      <template v-if="!isMockMode">
+        <p>以下为已登记的真实生成产物；尚无独立文章编辑记录。</p>
+        <AuthorizedAsset v-for="asset in supportingAssets" :id="asset.id" :key="asset.id" :name="asset.name" />
+      </template>
       <p
         v-if="!articles.length"
         role="status"

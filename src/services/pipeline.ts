@@ -76,7 +76,7 @@ function render(task: VideoTask, key: string): void {
     (key === 'STORYBOARD' && task.shots.length > 0)
   )
     return
-  const r = task.request
+  const r = { ...task.request, theme: [task.request.theme, task.request.seriesContext, task.request.feedback?.context].filter(Boolean).join('\n') }
   if (key === 'SCRIPT')
     task.script = `# ${task.title}\n\n【Mock 创作文本】\n主题：${r.theme}\n风格：${r.style}\n\n开场：${r.theme}。\n发展：人物面对选择，展开对话。\n结尾：以行动回应冲突，留下开放式思考。`
   if (key === 'CHARACTER')
@@ -173,7 +173,7 @@ export function mockStageOutput(db: Database, task: VideoTask, key: string): str
     const topic = db.topics.find((t) => t.id === article.topicId)
     switch (key) {
       case 'HOT_TOPIC':
-        return JSON.stringify(topic, null, 2)
+        return topic ? JSON.stringify(topic, null, 2) : `自定义主题：${task.request.theme}\n${task.request.seriesContext ?? ''}`
       case 'TOPIC':
         return `Mock 选题：${article.title}\n${topic?.risk ?? '事实待核实'}`
       case 'OUTLINE':

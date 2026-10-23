@@ -14,7 +14,19 @@ export class WorkspaceController {
     if (!role?.enabled) throw new ForbiddenException()
     const permissions = role.permissions.map(p => p.permissionId).filter(p => (GUEST_PERMISSIONS as readonly string[]).includes(p))
     if (!permissions.includes('workspace.read')) throw new ForbiddenException()
-    return this.get({ user: { id: '', username: '', roleId: role.id, role: 'GUEST', permissions, forceChangePassword: false, tokenVersion: 0 } } as Request & { user: RequestUser })
+    const publicUser = { id: '', username: '', roleId: role.id, role: 'GUEST', permissions, forceChangePassword: false, tokenVersion: 0 } as RequestUser
+    const [tasks, assets] = await Promise.all([
+      this.db.task.findMany({ where: { isPublic: true }, orderBy: { updatedAt: 'desc' }, take: 200 }),
+      this.db.asset.findMany({ where: { isPublic: true }, orderBy: { createdAt: 'desc' }, take: 200 }),
+    ])
+    return {
+      version: 3,
+      tasks: tasks.map(row => taskProjection(publicUser, row)),
+      assets: assets.map(row => assetProjection(publicUser, row)),
+      topics: [], articles: [], workflows: [], models: [], executions: [], comfyExecutions: [],
+      comfyInstances: [], providerRegistry: [], pipelines: [], qualityConfigs: [], traces: [],
+      settings: { threshold: 80, maxRetries: 0, maxIterations: 1, autoRetry: false, stageDuration: 0 },
+    }
   }
   @Get() @RequirePermission('workspace.read')
   async get(@Req() req: Request & { user: RequestUser }) {
@@ -31,12 +43,14 @@ export class WorkspaceController {
     ])
     return {
       version: 3,
+      series: req.user.id && can('tasks.read') ? await this.db.contentSeries.findMany({ where: { userId: req.user.id }, orderBy: { updatedAt: 'desc' } }) : [],
+      feedback: req.user.id && can('tasks.read') ? await this.db.reviewFeedback.findMany({ where: can('tasks.manage') ? {} : { userId: req.user.id }, orderBy: { createdAt: 'desc' } }) : [],
       tasks: tasks.map(row => taskProjection(req.user, row)).map(task => ({ ...task, modelId: task.modelId || '', workflowId: task.workflowId || '', request: {
         title: task.title, theme: '', type: task.kind, ratio: '16:9', duration: 0, platform: '', style: '', characters: '', modelId: task.modelId || '', workflowId: task.workflowId || '', scenario: 'normal',
         ...record(task.request),
       } })),
       assets: assets.map(row => ({ ...assetProjection(req.user, row), hasContent: !!row.storagePath })).map(asset => ({
-        id: asset.id, name: asset.name, type: asset.type, taskId: asset.taskId || '', executionId: asset.executionId,
+        id: asset.id, name: asset.name, type: ({ video: '视频', image: '图片', audio: '音频', text: '文章' } as Record<string, string>)[asset.type] ?? asset.type, taskId: asset.taskId || '', executionId: asset.executionId,
         createdAt: asset.createdAt, url: asset.hasContent && req.user.id ? `/api/assets/${asset.id}/content` : '',
         cover: '', tags: record(asset.metadata).tags || [], model: record(asset.metadata).model || '',
         metadata: asset.metadata, isPublic: asset.isPublic,

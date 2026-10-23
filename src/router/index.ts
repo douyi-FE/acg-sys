@@ -30,6 +30,7 @@ const router = createRouter({
       { path: 'tasks', component: () => import('../pages/tasks/TaskCenter.vue') },
       { path: 'tasks/:id', component: () => import('../pages/tasks/TaskDetail.vue') },
       { path: 'hot-topics', component: () => import('../pages/hot-topic/HotTopicFactory.vue') },
+      { path: 'series', component: () => import('../pages/series/SeriesPage.vue') },
       { path: 'articles', component: () => import('../pages/library/ArticleList.vue') },
       { path: 'publishing', component: () => import('../pages/library/PublishingCenter.vue') },
       { path: 'articles/:id', component: () => import('../pages/hot-topic/ArticleEditor.vue') },

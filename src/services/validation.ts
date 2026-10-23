@@ -1,5 +1,6 @@
 import type { Database, Settings, VideoRequest } from '../types'
 import { createStages } from './seed'
+import { validateSeries } from './series'
 
 export const isTextWorkflow = (type: string): boolean =>
   ['text', 'text to text', 'article', '文本', '文章'].includes(type.trim().toLowerCase())
@@ -74,7 +75,19 @@ const shape =
     record(v) && Object.entries(fields).every(([key, check]) => check(v[key]))
 const strings: Check = (v) => record(v) && Object.values(v).every(string)
 const time: Check = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v))
+const feedbackText: Check = v => typeof v === 'string' && !!v.trim() && v.length <= 4050
+const feedbackRecord = shape({
+  id: string, kind: values('video', 'article'), taskId: string,
+  seriesId: optional(v => v === null || string(v)),
+  category: values('accuracy', 'continuity', 'style', 'safety', 'other'),
+  severity: values('minor', 'major', 'critical'), detail: feedbackText, correction: feedbackText,
+  summary: feedbackText, status: values('open', 'resolved', 'archived'), createdAt: time, updatedAt: time,
+  appliedCount: v => Number.isInteger(v) && Number(v) >= 0,
+})
 const request = shape({
+  feedback: optional(shape({ items: array(feedbackRecord), context: string, capturedAt: time })),
+  seriesId: optional(string),
+  seriesContext: optional(string),
   title: string,
   theme: string,
   type: string,
@@ -95,6 +108,7 @@ const quality = shape({
   suggestions: array(string),
 })
 const task = shape({
+  seriesId: optional(string),
   repairPrompt: optional(string),
   qualityRepairs: optional(
     array(
@@ -299,6 +313,8 @@ const comfyExecution = shape({
   error: optional(executionError),
 })
 const database = shape({
+  feedback: optional(array(feedbackRecord)),
+  series: optional(array(shape({ id: string, name: string, description: string, style: string, coverUrl: optional(v => v === null || string(v)), avatarUrl: optional(v => v === null || string(v)), createdAt: time, updatedAt: time }))),
   version: values(2, 3),
   tasks: array(task),
   settings: shape({
@@ -409,8 +425,16 @@ export function assertDatabase(value: unknown): asserts value is Database {
     throw new Error('持久化数据结构损坏或版本不支持（支持 version 2/3）；请备份后显式 reset，未覆盖原数据')
   const db = value as Database
   assertSettings(db.settings)
+  for (const row of db.series ?? []) validateSeries(row)
+  for (const row of db.feedback ?? []) {
+    const source = db.tasks.find(task => task.id === row.taskId)
+    if (!source || source.kind !== row.kind || (row.seriesId && source.seriesId !== row.seriesId))
+      throw new Error('反馈来源或系列关联无效')
+  }
   for (const list of [
     db.tasks,
+    db.feedback ?? [],
+    db.series ?? [],
     db.models,
     db.workflows,
     db.topics,
@@ -436,6 +460,8 @@ export function assertDatabase(value: unknown): asserts value is Database {
   if (new Set((db.qualityConfigs ?? []).map((c) => c.stageId)).size !== (db.qualityConfigs ?? []).length)
     throw new Error('质量配置阶段重复')
   for (const t of db.tasks) {
+    if (t.seriesId !== t.request.seriesId || (t.seriesId && !db.series?.some(row => row.id === t.seriesId)))
+      throw new Error('任务系列关联无效')
     const keys = createStages(t.kind).map((s) => s.key)
     if (
       t.stages.length !== keys.length ||

@@ -5,6 +5,7 @@ import type { StoragePort } from '../../src/services/mock'
 import { allowedActions } from '../../src/services/pipeline'
 import { reviewActionReason } from '../../src/services/pipeline'
 import { createDemoSeed, createSeed } from '../../src/services/seed'
+import { aggregateFeedback } from '../../src/services/feedback'
 
 export class MemoryStorage implements StoragePort {
   data = new Map<string, string>()
@@ -13,6 +14,7 @@ export class MemoryStorage implements StoragePort {
   setItem(key: string, value: string): void { if (this.fail) throw new Error('quota exceeded'); this.data.set(key, value) }
 }
 const request: VideoRequest = { title: '测试', theme: '测试主题', type: '短剧', ratio: '9:16', duration: 30, platform: '抖音', style: '写实', characters: '甲', modelId: 'minimax-h3', workflowId: 'minimax-video-v1', scenario: 'normal' }
+const reviewIssue = { category: 'accuracy', severity: 'major', detail: '来源需要核验', correction: '补充可靠来源' } as const
 function setup(scenario: VideoRequest['scenario'] = 'normal') {
   const storage = new MemoryStorage()
   let time = Date.parse('2026-09-23T00:00:00Z')
@@ -22,6 +24,155 @@ function setup(scenario: VideoRequest['scenario'] = 'normal') {
   return { api, storage, id: task.id, clock: () => time, step: (ms = 10) => { time += ms; api.tick() }, task: () => api.getDb().tasks[0]! }
 }
 afterEach(() => vi.useRealTimers())
+
+describe('review feedback loop', () => {
+  const issue = { category: 'accuracy', severity: 'major', detail: '时间线有误', correction: '核实日期并标注来源', scope: 'kind' } as const
+  it('requires reasons atomically, persists history and snapshots prevention for the next generation', () => {
+    const s = setup()
+    for (let i = 0; i < 11; i++) s.step()
+    const before = s.storage.getItem(STORAGE_KEY)
+    expect(() => s.api.action(s.id, 'reject')).toThrow('必须填写')
+    expect(s.storage.getItem(STORAGE_KEY)).toBe(before)
+    s.api.action(s.id, 'reject', issue)
+    const restored = createMockApi({ storage: s.storage, clock: s.clock })
+    const feedback = restored.getDb().feedback![0]!
+    expect(feedback.taskId).toBe(s.id)
+    const next = restored.createVideo(request)
+    expect(next.request.feedback?.context).toContain(issue.detail)
+    expect(next.request.feedback?.items[0]?.id).toBe(feedback.id)
+    s.step()
+    s.step()
+    restored.refresh()
+    expect(restored.getDb().tasks.find(row => row.id === next.id)?.script).toContain(issue.correction)
+    expect(restored.createArticle('', { subject: '不同类型' }).body).not.toContain(issue.correction)
+    restored.updateFeedback(feedback.id, { summary: '新版防错摘要', status: 'resolved' })
+    expect(restored.createVideo(request).request.feedback?.items).toEqual([])
+    expect(restored.createVideo(request).request.feedback?.context).not.toContain(issue.detail)
+    expect(restored.getDb().tasks.find(row => row.id === next.id)?.request.feedback?.context).toContain(issue.detail)
+    restored.updateFeedback(feedback.id, { summary: '新版防错摘要', status: 'archived' })
+    expect(restored.createVideo(request).request.feedback?.items).toEqual([])
+  })
+  it.each(['video', 'article'] as const)('isolates %s series, aggregates duplicates, and keeps original snapshots', kind => {
+    const s = setup()
+    const a = s.api.saveSeries({ name: '甲', description: '甲背景', style: '客观' })
+    const b = s.api.saveSeries({ name: '乙', description: '乙背景', style: '客观' })
+    const create = (seriesId?: string, type = kind) => {
+      if (type === 'video') return s.api.createVideo({ ...request, seriesId })
+      const article = s.api.createArticle('', { subject: '测试文章', seriesId })
+      return s.api.getDb().tasks.find(row => row.id === article.taskId)!
+    }
+    const sources = [create(a.id), create(a.id), create(b.id)]
+    for (let i = 0; i < 35; i++) s.step()
+    sources.forEach(task => s.api.action(task.id, 'reject', { ...issue, scope: undefined }))
+    const records = s.api.getDb().feedback!
+    const groups = aggregateFeedback(records)
+    expect(groups).toHaveLength(2)
+    expect(groups.find(group => group.rows[0]!.seriesId === a.id)?.rows).toHaveLength(2)
+    expect(aggregateFeedback([...records].reverse())).toEqual(groups)
+    const next = create(a.id)
+    expect(next.request.feedback?.items).toHaveLength(2)
+    expect(next.request.feedback?.items.every(row => row.seriesId === a.id && row.kind === kind)).toBe(true)
+    expect(next.request.feedback?.context.match(/accuracy: 核实日期并标注来源/g)).toHaveLength(1)
+    expect(create().request.feedback?.items).toEqual([])
+    expect(create(a.id, kind === 'video' ? 'article' : 'video').request.feedback?.items).toEqual([])
+    const original = JSON.stringify(next.request.feedback)
+    for (const row of records.filter(row => row.seriesId === a.id))
+      s.api.updateFeedback(row.id, { summary: '已修复', status: 'resolved' })
+    expect(create(a.id).request.feedback?.items).toEqual([])
+    expect(JSON.stringify(s.api.getDb().tasks.find(row => row.id === next.id)!.request.feedback)).toBe(original)
+    const generic = create()
+    for (let i = 0; i < 50; i++) s.step()
+    s.api.action(generic.id, 'reject', issue)
+    expect(create(a.id).request.feedback?.items).toHaveLength(1)
+    expect(create(b.id).request.feedback?.items).toHaveLength(2)
+    expect(create(a.id, kind === 'video' ? 'article' : 'video').request.feedback?.items).toEqual([])
+  })
+  it('isolates series and refuses to persist feedback when review fails', () => {
+    const s = setup()
+    const series = s.api.saveSeries({ name: '系列甲', description: '测试系列', style: '客观' })
+    const task = s.api.createVideo({ ...request, seriesId: series.id })
+    expect(() => s.api.action(task.id, 'reject', { ...issue, scope: 'series' })).toThrow()
+    expect(s.api.getDb().feedback).toEqual([])
+    for (let i = 0; i < 11; i++) s.step()
+    s.api.action(task.id, 'reject', { ...issue, scope: 'series' })
+    expect(s.api.createVideo(request).request.feedback?.items).toEqual([])
+    expect(s.api.createVideo({ ...request, seriesId: series.id }).request.feedback?.items).toHaveLength(1)
+    expect(s.api.createArticle('', { subject: '同系列文章', seriesId: series.id }).body).not.toContain(issue.detail)
+  })
+  it('persists article feedback atomically and visibly applies it to later article text', () => {
+    const s = setup()
+    const article = s.api.createArticle('', { subject: '历史事件' })
+    for (let i = 0; i < 11; i++) s.step()
+    const before = s.storage.getItem(STORAGE_KEY)
+    s.storage.fail = true
+    expect(() => s.api.action(article.taskId, 'reject', issue)).toThrow(PersistenceError)
+    expect(s.storage.getItem(STORAGE_KEY)).toBe(before)
+    expect(s.api.getDb().feedback).toEqual([])
+    s.storage.fail = false
+    s.api.action(article.taskId, 'reject', issue)
+    expect(s.api.createArticle('', { subject: '下一篇历史文章' }).body).toContain(issue.correction)
+    expect(s.api.createVideo(request).request.feedback?.items).toEqual([])
+    const persisted = JSON.parse(s.storage.getItem(STORAGE_KEY)!)
+    persisted.feedback[0].appliedCount = -1
+    s.storage.setItem(STORAGE_KEY, JSON.stringify(persisted))
+    expect(() => createMockApi({ storage: s.storage }).getDb()).toThrow(PersistenceError)
+  })
+})
+
+describe('shared series persistence', () => {
+  it('round trips optional images, preserves omitted fields and clears explicit empty values', () => {
+    const storage = new MemoryStorage()
+    const api = createMockApi({ storage })
+    const fields = { name: '体育', description: '篮球战术', style: '专业' }
+    const legacy = api.saveSeries(fields)
+    expect(createMockApi({ storage }).getDb().series?.[0]?.coverUrl).toBeUndefined()
+    const images = { coverUrl: 'https://images.example/cover.png', avatarUrl: 'https://images.example/avatar.png' }
+    api.saveSeries({ ...fields, ...images }, legacy.id)
+    api.saveSeries(fields, legacy.id)
+    expect(createMockApi({ storage }).getDb().series?.[0]).toMatchObject(images)
+    for (const value of ['javascript:alert(1)', 'data:image/png;base64,AAAA', '//example.com/a', 'file:///a', 'https://user:pass@example.com/a', 'https://example.com/\na', 'https://example.com/' + 'a'.repeat(2048)]) {
+      const before = storage.getItem(STORAGE_KEY)
+      for (const key of ['coverUrl', 'avatarUrl'])
+        expect(() => api.saveSeries({ ...fields, [key]: value }, legacy.id)).toThrow('HTTP(S)')
+      expect(storage.getItem(STORAGE_KEY)).toBe(before)
+    }
+    api.saveSeries({ ...fields, coverUrl: '', avatarUrl: null }, legacy.id)
+    expect(createMockApi({ storage }).getDb().series?.[0]).toMatchObject({ coverUrl: null, avatarUrl: null })
+  })
+  it('loads legacy data and persists video/article associations and immutable context', () => {
+    const storage = new MemoryStorage()
+    const legacy = createSeed()
+    delete legacy.series
+    storage.setItem(STORAGE_KEY, JSON.stringify(legacy))
+    let clock = Date.now()
+    const api = createMockApi({ storage, clock: () => clock })
+    expect(api.getDb().series).toEqual([])
+    const series = api.saveSeries({ name: '体育', description: '篮球战术', style: '专业克制' })
+    const video = api.createVideo({ ...request, seriesId: series.id, seriesContext: 'forged' })
+    const article = api.createArticle('', { subject: '团队防守', seriesId: series.id })
+    for (let step = 0; step < 4; step++) { clock += 3000; api.tick() }
+    api.saveSeries({ name: '体育新版', description: '足球', style: '简洁' }, series.id)
+    const restored = createMockApi({ storage }).getDb()
+    expect(restored.tasks.find(t => t.id === video.id)?.script).toContain('篮球战术')
+    expect(restored.tasks.find(t => t.id === video.id)?.request.seriesContext).not.toContain('forged')
+    expect(restored.tasks.find(t => t.id === article.taskId)?.seriesId).toBe(series.id)
+    expect(restored.articles.find(a => a.id === article.id)?.body).toContain('专业克制')
+    expect(restored.series?.[0]?.name).toBe('体育新版')
+  })
+  it('rejects missing series and corrupt persisted relationships without writing', () => {
+    const storage = new MemoryStorage()
+    const api = createMockApi({ storage })
+    api.getDb()
+    const before = storage.getItem(STORAGE_KEY)
+    expect(() => api.createVideo({ ...request, seriesId: 'missing' })).toThrow('系列不存在')
+    expect(() => api.createArticle('', { subject: '体育', seriesId: 'missing' })).toThrow('系列不存在')
+    expect(storage.getItem(STORAGE_KEY)).toBe(before)
+    const damaged = createSeed()
+    damaged.series = [{ id: 'bad' } as never]
+    storage.setItem(STORAGE_KEY, JSON.stringify(damaged))
+    expect(() => createMockApi({ storage }).getDb()).toThrow(PersistenceError)
+  })
+})
 
 describe('收口：独立文章、多维质量、可选阶段与恢复', () => {
   it('视频五维质量明确 Mock，阶段输出保存实际本地内容与请求', () => {
@@ -112,7 +263,7 @@ describe('收口：独立文章、多维质量、可选阶段与恢复', () => {
     s.api.action(article.taskId, 'resume')
     for (let i = 0; i < 6; i++) s.step()
     expect(s.task().status).toBe('REVIEWING')
-    s.api.action(article.taskId, 'reject')
+    s.api.action(article.taskId, 'reject', reviewIssue)
     s.api.action(article.taskId, 'retry')
     expect(s.task().status).toBe('QUEUED')
     expect(s.task().stages.map(p => p.key)).toEqual(keys)
@@ -120,15 +271,15 @@ describe('收口：独立文章、多维质量、可选阶段与恢复', () => {
   })
   it('createSeed 保持空，loadDemo 只追加且使用不同 ID，不覆盖用户配置', () => {
     expect(createSeed().tasks).toEqual([])
-    expect(createDemoSeed().tasks).toHaveLength(3)
+    expect(createDemoSeed().tasks).toHaveLength(4)
     const s = setup()
     const before = s.api.getDb()
     const first = s.api.loadDemo()
     const second = s.api.loadDemo()
     const after = s.api.getDb()
-    expect(after.tasks).toHaveLength(7)
+    expect(after.tasks).toHaveLength(9)
     expect(after.tasks.find(t => t.id === s.id)).toEqual(before.tasks[0])
-    expect(new Set([...first, ...second].map(t => t.id)).size).toBe(6)
+    expect(new Set([...first, ...second].map(t => t.id)).size).toBe(8)
     expect(after.settings).toEqual(before.settings)
     expect(after.models).toEqual(before.models)
     expect(after.workflows).toEqual(before.workflows)
@@ -144,7 +295,7 @@ describe('收口契约', () => {
     expect(task.stages.find(x => x.key === 'SCRIPT')?.output).toBe(task.script)
     expect(JSON.parse(task.stages.find(x => x.key === 'CHARACTER')!.output)).toEqual(task.characters)
     expect(JSON.parse(task.stages.find(x => x.key === 'STORYBOARD')!.output)).toEqual(task.shots)
-    for (const stage of task.stages.slice(0, -1)) expect(JSON.parse(stage.prompt)).toEqual(request)
+    for (const stage of task.stages.slice(0, -1)) expect(JSON.parse(stage.prompt)).toEqual(task.request)
   })
   it('只跳过 AUDIO/SUBTITLE，不能跳过 QA 或最终人工门，字幕跳过后不生成字幕资产', () => {
     const s = setup()
@@ -214,7 +365,7 @@ describe('收口契约', () => {
     api.action(article.taskId, 'resume')
     for (let i = 0; i < 6; i++) tick()
     expect(api.getDb().tasks[0]?.status).toBe('REVIEWING')
-    api.action(article.taskId, 'reject')
+    api.action(article.taskId, 'reject', reviewIssue)
     api.action(article.taskId, 'retry')
     expect(api.getDb().tasks[0]?.stages[0]?.key).toBe('HOT_TOPIC')
     expect(api.getDb().tasks[0]?.status).toBe('QUEUED')
@@ -228,17 +379,17 @@ describe('收口契约', () => {
     expect(() => s.api.createArticle('topic-1')).toThrow('文本工作流')
     expect(s.api.getDb().articles).toEqual([])
   })
-  it('loadDemo 仅追加三个新任务，不覆盖已有数据；基础 seed 仍为空', () => {
+  it('loadDemo 仅追加四个新任务，不覆盖已有数据；基础 seed 仍为空', () => {
     const s = setup()
     const original = s.api.getDb()
     const demos = s.api.loadDemo()
-    expect(demos).toHaveLength(3)
-    expect(s.api.getDb().tasks).toHaveLength(4)
+    expect(demos).toHaveLength(4)
+    expect(s.api.getDb().tasks).toHaveLength(5)
     expect(s.api.getDb().tasks.find(t => t.id === s.id)).toEqual(original.tasks[0])
     expect(s.api.getDb().settings).toEqual(original.settings)
     expect(s.api.getDb().topics).toEqual(original.topics)
     const more = s.api.loadDemo()
-    expect(new Set([...demos, ...more].map(t => t.id)).size).toBe(6)
+    expect(new Set([...demos, ...more].map(t => t.id)).size).toBe(8)
     expect(createSeed().tasks).toEqual([])
   })
 })
@@ -336,25 +487,25 @@ describe('文章独立流水线、输出和动作边界', () => {
     s.api.action(article.taskId, 'resume')
     for (let i = 0; i < 6; i++) s.step()
     expect(s.task().status).toBe('REVIEWING')
-    s.api.action(article.taskId, 'reject')
+    s.api.action(article.taskId, 'reject', reviewIssue)
     s.api.action(article.taskId, 'retry')
     expect(s.task().status).toBe('QUEUED')
     expect(s.task().stages[0]?.key).toBe('HOT_TOPIC')
     expect(s.task().stages.some(st => st.key === 'VIDEO')).toBe(false)
   })
-  it('显式加载三个 demo 只追加，默认 seed 仍空且不覆盖用户数据', () => {
+  it('显式加载四个 demo 只追加，默认 seed 仍空且不覆盖用户数据', () => {
     const s = setup()
     expect(createSeed().tasks).toEqual([])
-    expect(createDemoSeed().tasks).toHaveLength(3)
+    expect(createDemoSeed().tasks).toHaveLength(4)
     const before = s.api.getDb()
     const demos = s.api.loadDemo()
-    expect(demos).toHaveLength(3)
+    expect(demos).toHaveLength(4)
     expect(s.api.getDb().tasks.find(t => t.id === s.id)).toEqual(before.tasks[0])
     expect(s.api.getDb().settings).toEqual(before.settings)
     expect(s.api.getDb().topics).toEqual(before.topics)
     s.api.loadDemo()
-    expect(s.api.getDb().tasks).toHaveLength(7)
-    expect(new Set(s.api.getDb().tasks.map(t => t.id)).size).toBe(7)
+    expect(s.api.getDb().tasks).toHaveLength(9)
+    expect(new Set(s.api.getDb().tasks.map(t => t.id)).size).toBe(9)
   })
 })
 
@@ -373,7 +524,7 @@ describe('Mock 状态机与资产', () => {
 
     const rejected = setup()
     for (let i = 0; i < 11; i++) rejected.step()
-    rejected.api.action(rejected.id, 'reject')
+    rejected.api.action(rejected.id, 'reject', reviewIssue)
     expect(rejected.task().status).toBe('FAILED')
     expect(rejected.task().approved).toBe(false)
     expect(rejected.task().script).toContain('Mock 创作文本')
@@ -537,7 +688,7 @@ describe('质量门限与有限自动重试', () => {
     for (let i = 0; i < 11; i++) s.step()
     s.api.saveSettings({ ...s.api.getDb().settings, threshold: 100 })
     expect(() => s.api.action(s.id, 'approve')).toThrow('门限')
-    s.api.action(s.id, 'reject')
+    s.api.action(s.id, 'reject', reviewIssue)
     s.api.action(s.id, 'retry')
     expect(s.task().status).toBe('QUEUED')
   })

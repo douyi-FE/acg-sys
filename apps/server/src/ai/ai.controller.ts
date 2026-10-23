@@ -39,6 +39,7 @@ export class LlmController {
   @Post('/services/:id/sync-models') @RequirePermission('providers.update') sync(@Req() r: AuthenticatedRequest, @Param('id') id: string) { return this.ai.syncModels(user(r), id, 'LLM') }
   @Get('/models') @RequirePermission('models.read') models() { return this.ai.listModels() }
   @Post('/generate') @RequirePermission('executions.create') generate(@Req() r: AuthenticatedRequest, @Body() b: GenerateDto) { return this.ai.generate(user(r), b) }
+  @Post('/executions/:id/cancel') @RequirePermission('executions.cancel') cancel(@Req() r: AuthenticatedRequest, @Param('id') id: string) { return this.ai.cancel(user(r), id) }
   @Post('/generate/stream') @RequirePermission('executions.create') async stream(@Req() r: AuthenticatedRequest, @Body() b: GenerateDto, @Res() response: Response) {
     const controller = new AbortController()
     response.on('close', () => controller.abort())

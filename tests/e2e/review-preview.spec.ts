@@ -42,15 +42,19 @@ test('manual review: pipeline reaches review, preview precedes enabled controls,
   await expect(page.locator('#approve-reason')).toContainText('SUCCESS')
   await page.evaluate(value => localStorage.setItem('acg-content-factory-db', value), JSON.stringify(db))
   await page.reload()
-  await page.getByRole('button', { name: '驳回', exact: true }).click()
-  await page.locator('.ant-popconfirm').getByRole('button', { name: /确\s*定/ }).click()
+  await page.getByLabel('问题详情（必填）').fill('角色服装前后不一致')
+  await page.getByLabel('修改建议（必填）').fill('固定角色服装并检查镜头连续性')
+  await page.getByRole('button', { name: '驳回 / 要求修改并保存反馈', exact: true }).click()
   await expect(page.locator('#approve-reason')).toContainText('FAILED')
   await expect(preview).toContainText('ACTUAL SAVED SCRIPT')
   await expect(page.getByRole('button', { name: '重试', exact: true })).toBeEnabled()
   await expect(page.locator('#logs')).toContainText('人工操作：reject')
+  await expect(page.getByRole('region', { name: '人工审核反馈' })).toContainText('角色服装前后不一致')
+  await page.reload()
+  await expect(page.getByRole('region', { name: '人工审核反馈' })).toContainText('固定角色服装并检查镜头连续性')
 })
 
-test('real review explains missing permission and unsupported endpoint without a mutation', async ({ page }) => {
+test('real review explains permission and uses the dedicated feedback form', async ({ page }) => {
   const { db, task } = videoTask()
   db.tasks = [task]
   let canUpdate = false
@@ -69,8 +73,8 @@ test('real review explains missing permission and unsupported endpoint without a
   await expect(page.getByRole('button', { name: '人工通过', exact: true })).toBeDisabled()
   canUpdate = true
   await page.reload()
-  await expect(page.locator('#approve-reason')).toContainText('后端尚未提供任务审核接口')
-  await expect(page.getByRole('button', { name: '驳回', exact: true })).toBeDisabled()
+  await expect(page.locator('#approve-reason')).toContainText('人工审核与历史防错')
+  await expect(page.getByRole('button', { name: '驳回 / 要求修改并保存反馈', exact: true })).toBeEnabled()
   expect(mutations).toEqual([])
 })
 

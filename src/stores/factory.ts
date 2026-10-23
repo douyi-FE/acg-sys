@@ -21,6 +21,8 @@ import { serverRequest } from '../api/session'
 import { segment } from '../api/http'
 import { reviewActionReason, REVIEW_UNAVAILABLE } from '../services/pipeline'
 import { useAuthStore } from './auth'
+import type { ContentSeries, ArticleCreation } from '../types'
+import type { ReviewIssue, ReviewFeedback } from '../types'
 
 function emptyWorkspace(): Database {
   return {
@@ -108,6 +110,18 @@ export const useFactoryStore = defineStore('factory', () => {
 
   return {
     db,
+    review: (task: VideoTask, action: 'approve' | 'reject', feedback?: ReviewIssue) => run(() => {
+      if (!useAuthStore().can('tasks.update')) throw new Error('缺少 tasks.update 权限')
+      return mockApi.action(task.id, action, feedback, task.updatedAt)
+    }, () => serverRequest<VideoTask>(`/tasks/${segment(task.id)}/review`, 'POST', { action, feedback, updatedAt: task.updatedAt })),
+    updateFeedback: (id: string, input: Pick<ReviewFeedback, 'summary' | 'status'>) => run(() => {
+      if (!useAuthStore().can('tasks.update')) throw new Error('缺少 tasks.update 权限')
+      return mockApi.updateFeedback(id, clone(input))
+    }, () => serverRequest<ReviewFeedback>(`/tasks/feedback/${segment(id)}`, 'PATCH', input)),
+    saveSeries: (input: Pick<ContentSeries, 'name' | 'description' | 'style' | 'coverUrl' | 'avatarUrl'>, id?: string) => {
+      const copy = clone(input)
+      return run(() => mockApi.saveSeries(copy, id), () => serverRequest<ContentSeries>(id ? `/series/${segment(id)}` : '/series', id ? 'PATCH' : 'POST', copy))
+    },
     loading,
     error,
     init,
@@ -149,7 +163,11 @@ export const useFactoryStore = defineStore('factory', () => {
     comfyExecutions: () => isMockMode ? mockApi.comfyExecutions() : db.value.comfyExecutions ?? [],
     createVideo: (request: VideoRequest): Promise<VideoTask> => {
       const input = clone(request)
-      return run(() => mockApi.createVideo(input), () => serverRequest<VideoTask>('/tasks', 'POST', input))
+      return run(() => mockApi.createVideo(input), () => {
+        const { seriesId, seriesContext: _ignored, ...request } = input
+        void _ignored
+        return serverRequest<VideoTask>('/tasks', 'POST', { title: input.title, kind: 'video', seriesId, request, modelId: input.modelId, workflowId: input.workflowId })
+      })
     },
     action: (id: string, action: TaskAction): Promise<void> =>
       run(() => {
@@ -179,7 +197,7 @@ export const useFactoryStore = defineStore('factory', () => {
       run(() => {
         mockApi.analyzeTopic(id)
       }, async () => { throw new Error('真实热点分析暂不可用：后端尚未提供此接口') }),
-    createArticle: (topicId: string): Promise<Article> => run(() => mockApi.createArticle(topicId),
+    createArticle: (topicId: string, options: ArticleCreation = {}): Promise<Article> => run(() => mockApi.createArticle(topicId, clone(options)),
       async () => { throw new Error('真实文章创建暂不可用：后端尚未提供文章存储接口') }),
     saveArticle: (article: Article): Promise<void> => {
       const input = clone(article)

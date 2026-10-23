@@ -15,6 +15,8 @@ function database(kind: 'COMFYUI' | 'OPENAI') {
   const assets: Record<string, unknown>[] = []
   const service = { id: 's', kind, enabled: true, baseUrl: 'http://fake.test:8188', secretEncrypted: null }
   const db = {
+    $queryRaw: vi.fn(),
+    reviewFeedback: { findMany: vi.fn(async () => []), updateMany: vi.fn(async () => ({ count: 1 })) },
     execution: {
       findMany: vi.fn(async () => []),
       updateMany: vi.fn(async ({ where, data }: { where: { id?: string; status?: unknown }; data: Record<string, unknown> }) => {
@@ -68,6 +70,60 @@ function database(kind: 'COMFYUI' | 'OPENAI') {
 }
 
 describe('server AI fake HTTP integration (no GPU/device)', () => {
+  it.each([
+    ['video', 'series'], ['article', 'series'], ['video', null], ['article', null],
+  ] as const)('selects owner/open %s feedback for series %s, ignores forged snapshots, and records exact applied issues', async (kind, seriesId) => {
+    const state = database('OPENAI')
+    vi.spyOn(state.db.task, 'findUnique').mockResolvedValue({ id: 't', userId: 'u', kind, seriesId, request: {} } as never)
+    const rows = ['f', 'f2'].map(id => ({ id, taskId: 'source', kind, seriesId, category: 'accuracy', appliedCount: 0, summary: '核实来源', status: 'open', severity: 'major', detail: '日期有误', correction: '核对日期' }))
+    vi.spyOn(state.db.reviewFeedback, 'findMany').mockResolvedValue(rows as never)
+    const ai = new AiService(state.db)
+    try {
+      await ai.onModuleInit()
+      await ai.submit({ id: 'u' }, { taskId: 't', serviceId: 's', modelId: 'm', input: { prompt: '生成文章', feedback: { context: 'forged' } } }, false)
+      expect(state.db.reviewFeedback.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
+        userId: 'u', kind, status: 'open', OR: [{ seriesId: null }, ...(seriesId ? [{ seriesId }] : [])],
+      } }))
+      const payload = state.executions.get('e0')?.input
+      expect(JSON.stringify(payload)).toContain('日期有误')
+      expect(JSON.stringify(payload)).not.toContain('forged')
+      expect(payload).toMatchObject({ feedback: { items: rows } })
+      expect((payload as { prompt: string }).prompt.match(/核实来源/g)).toHaveLength(1)
+      expect(state.db.reviewFeedback.updateMany).toHaveBeenCalledWith({ where: { id: { in: ['f', 'f2'] } }, data: { appliedCount: { increment: 1 } } })
+      await expect(ai.submit({ id: 'other' }, { taskId: 't', serviceId: 's', modelId: 'm', input: { prompt: 'x' } }, false)).rejects.toThrow('FORBIDDEN')
+    } finally { ai.onModuleDestroy() }
+  })
+  it('maps series context into ComfyUI prompts and refuses workflows without a prompt field', async () => {
+    const state = database('COMFYUI')
+    vi.spyOn(state.db.task, 'findUnique').mockResolvedValue({ id: 't', userId: 'u', request: { seriesContext: '系列：明史' } } as never)
+    vi.spyOn(state.db.workflow, 'findUnique').mockResolvedValue({
+      id: 'w', status: 'ACTIVE', version: '1', instanceId: 's',
+      mapping: { prompt: '7.prompt' },
+      apiWorkflowJson: { '7': { class_type: 'Text', inputs: { prompt: '' } } },
+    } as never)
+    const ai = new AiService(state.db)
+    try {
+      await ai.onModuleInit()
+      await ai.submit({ id: 'u' }, { taskId: 't', serviceId: 's', workflowId: 'w', input: { prompt: '宫殿' } }, false)
+      expect(state.executions.get('e0')?.input).toMatchObject({ promptGraph: { '7': { class_type: 'Text', inputs: { prompt: '宫殿\n\n系列：明史' } } } })
+      await expect(ai.submit({ id: 'u' }, { taskId: 't', serviceId: 's', workflowId: 'w', input: { seed: 1 } }, false)).rejects.toThrow('SERIES_PROMPT_MAPPING_REQUIRED')
+      expect(state.executions.size).toBe(1)
+    } finally { ai.onModuleDestroy() }
+  })
+  it('injects persisted series context into LLM input and rejects another task owner', async () => {
+    const state = database('OPENAI')
+    vi.spyOn(state.db.task, 'findUnique').mockResolvedValue({
+      id: 't', userId: 'u', request: { seriesContext: '系列：明朝\n统一风格：史料严谨' },
+    } as never)
+    const ai = new AiService(state.db)
+    try {
+      await ai.onModuleInit()
+      await ai.submit({ id: 'u' }, { taskId: 't', serviceId: 's', modelId: 'm', input: { prompt: '朱元璋' } }, false)
+      expect(state.executions.get('e0')?.input).toMatchObject({ prompt: '朱元璋\n\n系列：明朝\n统一风格：史料严谨' })
+      await expect(ai.submit({ id: 'other' }, { taskId: 't', serviceId: 's', modelId: 'm', input: { prompt: 'test' } }, false)).rejects.toThrow('FORBIDDEN')
+      expect(state.executions.size).toBe(1)
+    } finally { ai.onModuleDestroy() }
+  })
   it.each(['COMFYUI', 'OPENAI'] as const)('%s persists intent, consumes real transport and archives bytes', async kind => {
     const root = await mkdtemp(join(tmpdir(), 'server-ai-test-'))
     vi.stubEnv('AI_ASSET_ROOT', root)

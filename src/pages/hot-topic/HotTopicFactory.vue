@@ -1,16 +1,45 @@
 <script setup lang="ts">
 /* global URL */
-import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useFactoryStore } from '../../stores/factory'
 import type { HotTopic } from '../../types'
 import PageHeader from '../../components/PageHeader.vue'
+import SeriesPicker from '../../components/SeriesPicker.vue'
+import ArticleList from '../library/ArticleList.vue'
+import { useAuthStore } from '../../stores/auth'
+const auth = useAuthStore()
+const seriesId = ref<string>()
+const subject = ref('')
+const { vField: vSubjectField, validateFields: validateSubject } = useFieldValidation()
+async function createCustom() {
+  if (busy.value || !validateSubject() || !auth.can('tasks.create')) return
+  busy.value = 'custom'; error.value = ''
+  try {
+    const article = await store.createArticle('', { subject: subject.value, seriesId: seriesId.value })
+    await router.push(`/articles/${encodeURIComponent(article.id)}?created=1`)
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : '创建失败' }
+  finally { busy.value = '' }
+}
 import { isMockMode } from '../../api/mode'
 import { useFieldValidation, required } from '../../composables/fieldValidation'
 const { vField, validateFields, resetValidation } = useFieldValidation()
 
 const store = useFactoryStore()
 const router = useRouter()
+const route = useRoute()
+const subjectInput = ref<{ focus: () => void }>()
+const showCustomCreation = computed(() => route.query.create === 'article')
+const showDiscovery = computed(() => route.query.view === 'hotspots')
+const showSeriesBrowser = computed(() => !showCustomCreation.value && !showDiscovery.value)
+watch(() => [route.query.create, route.query.seriesId], async () => {
+  const value = route.query.seriesId
+  seriesId.value = typeof value === 'string' && value !== '__none' ? value || undefined : undefined
+  if (route.query.create === 'article' && auth.can('tasks.create')) {
+    await nextTick()
+    subjectInput.value?.focus()
+  }
+}, { immediate: true, flush: 'post' })
 const source = ref('')
 const query = ref('')
 const selectedId = ref('')
@@ -89,12 +118,12 @@ function propose() {
 // 创建成功后若保存失败，保留草稿 ID，重试不会重复创建。
 const pendingArticle = ref<Awaited<ReturnType<typeof store.createArticle>> | null>(null)
 async function create() {
-  if (busy.value || !isMockMode || !validateFields() || !selected.value) return
+  if (busy.value || !isMockMode || !auth.can('tasks.create') || !validateFields() || !selected.value) return
   busy.value = 'create'
   error.value = ''
   try {
     if (!pendingArticle.value || pendingArticle.value.topicId !== selected.value.id)
-      pendingArticle.value = await store.createArticle(selected.value.id)
+      pendingArticle.value = await store.createArticle(selected.value.id, { seriesId: seriesId.value })
     const article = {
       ...pendingArticle.value,
       title: title.value.trim(),
@@ -115,11 +144,38 @@ async function create() {
 <template>
   <div class="page-stack">
     <PageHeader
+      v-if="showSeriesBrowser"
       title="AI 热点工厂"
+      description="按系列管理文章项目；从系列卡片进入文章创建。"
+      eyebrow="CONTENT INTELLIGENCE"
+    />
+    <ArticleList v-if="showSeriesBrowser" embedded />
+    <section v-if="showCustomCreation && auth.can('tasks.create')" id="custom-article" class="panel custom-article">
+      <div class="section-head">
+        <h2>自定义主题文章</h2>
+        <router-link to="/hot-topics">返回系列</router-link>
+      </div>
+      <form v-if="isMockMode" class="custom-article-form" @submit.prevent="createCustom">
+        <SeriesPicker v-model="seriesId" />
+        <div v-subject-field="required(subject, '文章主题') || (subject.length > 2000 ? '最多 2000 字' : undefined)" class="subject-field">
+          <label for="custom-article-subject">文章主题</label>
+          <a-textarea id="custom-article-subject" ref="subjectInput" v-model:value="subject" :rows="4" placeholder="例如：篮球比赛中的团队防守策略" />
+        </div>
+        <a-button html-type="submit" :loading="busy === 'custom'" :disabled="!!busy || !auth.can('tasks.create')">创建主题文章</a-button>
+      </form>
+      <template v-else>
+        <p>真实文章可通过 LLM 生成文本任务，暂不支持文章草稿库；无需选择热点。</p>
+        <router-link :to="{ path: '/video/new', query: { kind: 'article', seriesId } }">前往真实内容创作</router-link>
+      </template>
+    </section>
+    <template v-if="showDiscovery">
+    <PageHeader
+      title="热点发现与选题"
       description="1 选择热点 → 2 分析与来源核验 → 3 创建热点文章，进入编辑器继续写作。"
       eyebrow="CONTENT INTELLIGENCE"
     >
-      <a-button type="primary" :disabled="!isMockMode || !!busy || !selected" @click="selected && inspect(selected)">创建热点文章</a-button>
+      <router-link to="/hot-topics"><a-button>返回系列</a-button></router-link>
+      <a-button v-if="auth.can('tasks.create')" type="primary" :disabled="!isMockMode || !!busy || !selected" @click="selected && inspect(selected)">创建热点文章</a-button>
       <a-button
         :loading="busy === 'refresh' || store.loading"
         :disabled="!!busy"
@@ -210,6 +266,7 @@ async function create() {
           <strong>{{ topic.heat.toLocaleString() }}</strong
           ><span class="muted">热度 · 增长 {{ topic.growth }}%</span
           ><a-button
+            v-if="auth.can('tasks.create')"
             :disabled="!!busy || !isMockMode"
             :aria-pressed="selectedId === topic.id"
             @click="inspect(topic)"
@@ -218,6 +275,7 @@ async function create() {
         </div>
       </article>
     </section>
+    </template>
     <a-drawer
       v-model:open="open"
       title="2 分析与来源核验 → 3 创建热点文章"
@@ -302,6 +360,8 @@ async function create() {
               >生成选题（模拟）</a-button
             >
           </div>
+          <SeriesPicker v-if="pendingArticle?.topicId !== selected?.id" v-model="seriesId" />
+          <p v-else>已创建草稿，系列关联已固定；重试将保存同一草稿。</p>
           <label v-field="required(title, '文章标题')" class="field"
             >文章标题<a-input
               v-model:value="title"
@@ -316,6 +376,7 @@ async function create() {
           /></label>
         </section>
         <a-button
+          v-if="auth.can('tasks.create')"
           type="primary"
           :loading="busy === 'create'"
           :disabled="!!busy"
@@ -328,6 +389,11 @@ async function create() {
 </template>
 
 <style scoped>
+.custom-article { padding: 24px; }
+.custom-article-form { display: grid; gap: 20px; }
+.custom-article-form > .ant-btn { justify-self: start; }
+.subject-field { display: grid; gap: 8px; min-width: 0; }
+.subject-field label { line-height: 22px; }
 .creation-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; padding: 0; list-style: none; margin: 0; }
 .creation-steps li { display: grid; gap: 8px; padding: 16px; border: 1px solid #e8e9f0; border-radius: 10px; background: white; }
 .creation-steps span { font-size: 13px; color: #686b7c; }
