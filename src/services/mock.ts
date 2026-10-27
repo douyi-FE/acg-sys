@@ -11,13 +11,15 @@ import type {
   Workflow,
 } from '../types'
 import { clone, createDemoSeed, createSeed, createTask, now, uid } from './seed'
-import { invalidateReview, log, restartTask } from './pipeline'
+import { evaluateMockReview, invalidateReview, log, restartTask } from './pipeline'
 import { assertDatabase, assertEnabled, assertRequest, assertSettings, isTextWorkflow } from './validation'
+import { withVideoShotDefaults } from '../types'
 import { orchestrator } from '../orchestrator/engine'
 import { ComfyUIEngine } from './comfyui-engine'
 import type { EngineTransport } from './comfyui-engine'
 import type { JsonValue } from '../providers/contracts'
 import { WorkflowVersionRegistry } from '../workflow/versions'
+import { qualityGate } from '../orchestrator/quality'
 import { pipelineDefinitions } from '../orchestrator/definitions'
 import type { ContentSeries, ArticleCreation } from '../types'
 import { validateSeries, withSeries } from './series'
@@ -76,6 +78,29 @@ export function createMockApi(options: Options = {}) {
       parsed.version = 3
       parsed.series ??= []
       parsed.feedback ??= []
+      for (const task of parsed.tasks) {
+        if (task.kind === 'video') task.shots = task.shots.map(withVideoShotDefaults)
+      }
+      for (const task of parsed.tasks.filter(t => t.kind === 'video')) {
+        task.quality = null
+        for (const key of ['SCRIPT', 'STORYBOARD']) {
+          const stage = task.stages.find(item => item.key === key)
+          const hasMaterial = key === 'SCRIPT' ? !!task.script.trim() : task.shots.length > 0
+          if (stage && hasMaterial && !stage.quality) {
+            stage.quality = qualityGate.evaluate(parsed, key, stage.score ?? 96, task.kind)
+            stage.score = stage.quality.score
+          }
+        }
+        for (const stage of task.stages.filter(s => s.key === 'QA' && (s.quality || s.score !== undefined))) {
+          delete stage.quality
+          delete stage.score
+          stage.name = '技术检查 / 人工审核准备'
+          stage.output = '历史 Mock QA 分数已停用；未检查真实视频，成片需人工审核。'
+        }
+      }
+      for (const execution of parsed.executions ?? []) {
+        if ((execution.stageKey ?? execution.stageId) === 'QA') execution.quality = null
+      }
       return parsed
     } catch (error) {
       throw new PersistenceError('读取', error)
@@ -287,6 +312,9 @@ export function createMockApi(options: Options = {}) {
         log(task, '任务已创建，等待 Mock 调度')
         return task
       }),
+    evaluateReview: (id: string, expected: string) => transaction(draft => {
+      evaluateMockReview(draft, taskById(draft, id), expected, clock())
+    }),
     action: (id: string, action: TaskAction, feedback?: ReviewIssue, updatedAt?: string): VideoTask =>
       transaction((draft) => {
         const task = taskById(draft, id)

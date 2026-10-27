@@ -70,7 +70,7 @@ describe('核心收口', () => {
     expect(scripts.map((e) => e.attempt)).toEqual([1, 2, 3])
     expect(scripts[1]?.prompt).toBe(task.qualityRepairs?.[0]?.after)
     expect(scripts[2]?.prompt).toBe(task.qualityRepairs?.[1]?.after)
-    expect(task.quality?.score).toBe(85)
+    expect(task.stages.find(s => s.key === 'SCRIPT')?.quality?.score).toBe(85)
     expect(task.error).toContain('人工修改 Prompt')
     expect(task.request).toEqual({ ...request, scenario: 'quality' })
   })

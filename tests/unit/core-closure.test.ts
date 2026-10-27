@@ -55,14 +55,14 @@ describe('核心收口回归', () => {
     expect(task.qualityRepairs).toHaveLength(2)
     expect(task.qualityRepairs?.map(r => r.attempt)).toEqual([2, 3])
     expect(task.qualityRepairs?.every(r => r.before !== r.after)).toBe(true)
-    const attempts = db.executions?.filter(e => e.stageKey === 'VIDEO') ?? []
+    const attempts = db.executions?.filter(e => e.stageKey === 'SCRIPT') ?? []
     expect(attempts.map(e => e.attempt)).toEqual([1, 2, 3])
     expect(new Set(attempts.map(e => e.prompt)).size).toBe(3)
     expect(attempts[1]?.prompt).toBe(task.qualityRepairs?.[0]?.after)
-    expect(attempts[1]?.output).toContain('已应用修复 Prompt')
+    expect(attempts[1]?.output).toBe(task.script)
     expect(task.error).toContain('人工修改 Prompt')
-    expect(task.quality?.suggestions.join('')).toContain('人工')
-    expect(task.quality?.score).toBe(85)
+    expect(task.stages.find(s => s.key === 'SCRIPT')?.quality?.suggestions.join('')).toContain('人工')
+    expect(task.stages.find(s => s.key === 'SCRIPT')?.quality?.score).toBe(85)
     expect(task.request).toEqual({ ...request, scenario: 'quality' })
   })
 

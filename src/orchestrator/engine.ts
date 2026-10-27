@@ -10,7 +10,7 @@ import type {
   VideoTask,
 } from '../types'
 import { clone, createTask, uid } from '../services/seed'
-import { qualityGate } from './quality'
+import { mandatoryQuality, qualityGate } from './quality'
 import { advanceTask, applyAction, mockStageOutput, qualityKey } from '../services/pipeline'
 import { assertEnabled, isTextWorkflow } from '../services/validation'
 import { pipelineDefinitions } from './definitions'
@@ -188,7 +188,7 @@ export class Orchestrator {
       if (remote?.modelId && remote.modelId !== modelId) throw new Error('Engine 执行模型与当前 stage 不匹配')
       if (
         provider !== 'Mock' &&
-        (stage.key === qualityKey(task) ||
+        (mandatoryQuality(stage.key) || stage.key === qualityKey(task) ||
           db.qualityConfigs?.some((c) => c.stageId === stage.id && c.enabled !== false))
       ) {
         throw new Error('真实 Provider 的质量阶段必须配置真实评估器，不使用 Mock 固定评分')
@@ -200,7 +200,7 @@ export class Orchestrator {
       execution.input = legacyStage.input
       execution.output = legacyStage.output
       if (legacyStage.score !== undefined)
-        execution.quality = clone(qualityGate.evaluate(db, stage.key, legacyStage.score, task.kind))
+        execution.quality = clone(legacyStage.quality ?? qualityGate.evaluate(db, stage.key, legacyStage.score, task.kind))
       legacyStage.model = modelId
       legacyStage.workflow = workflowId
       // 自动重试会替换 task.stages 和清除 task.error，故读取本轮阶段引用。

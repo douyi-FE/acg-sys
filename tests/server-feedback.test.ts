@@ -29,6 +29,20 @@ function setup() {
   return { db, task, req, body, controller: new TasksController(db as unknown as DatabaseService) }
 }
 describe('real review feedback authorization and transitions', () => {
+  it('video approval uses a persisted successful asset without requiring a final AI score; rejection needs no asset', async () => {
+    const s = setup()
+    s.task.kind = 'video'
+    await s.controller.review(s.req(), 't', { action: 'approve', updatedAt: s.body.updatedAt })
+    expect(s.db.asset.findFirst).toHaveBeenCalledWith({ where: expect.objectContaining({
+      taskId: 't', type: 'video', storagePath: { not: null }, execution: { status: 'SUCCESS' },
+    }) })
+    expect(s.db.reviewFeedback.create).not.toHaveBeenCalled()
+    expect(s.db.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'tasks.review.approve' }) })
+    s.db.asset.findFirst.mockClear()
+    await s.controller.review(s.req('owner', ['tasks.update']), 't', s.body)
+    expect(s.db.asset.findFirst).not.toHaveBeenCalled()
+    expect(s.db.reviewFeedback.create).toHaveBeenCalled()
+  })
   it.each([undefined, 'series', 'kind'])('defaults to the task series and honors explicit scope %s', async scope => {
     const s = setup()
     await s.controller.review(s.req(), 't', { ...s.body, feedback: { ...s.body.feedback, scope } })

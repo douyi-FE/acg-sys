@@ -4,19 +4,24 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useFactoryStore } from '../../stores/factory'
-import { allowedActions, reviewActionReason } from '../../services/pipeline'
+import { allowedActions } from '../../services/pipeline'
 import { useAuthStore } from '../../stores/auth'
 import PageHeader from '../../components/PageHeader.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import ProductionTracePanel from '../../components/ProductionTracePanel.vue'
 import TaskReviewPreview from '../../components/TaskReviewPreview.vue'
+import TaskAssetsPanel from '../../components/TaskAssetsPanel.vue'
+import ReviewFeedbackPanel from '../../components/ReviewFeedbackPanel.vue'
 import JsonCode from '../../components/JsonCode.vue'
+import QualityRadar from '../../components/QualityRadar.vue'
+import RealStageEvaluation from '../../components/RealStageEvaluation.vue'
 import { isMockMode } from '../../api/mode'
 import type { Character, TaskAction, VideoShot, VideoTask } from '../../types'
 import { useFieldValidation, required, numberRange } from '../../composables/fieldValidation'
 const { vField, validateFields } = useFieldValidation()
 const { vField: vConfigField, validateFields: validateConfiguration } = useFieldValidation()
 const editTab = ref('script')
+const detailPanels = ref<string[]>([])
 
 const route = useRoute()
 const store = useFactoryStore()
@@ -24,8 +29,12 @@ const auth = useAuthStore()
 const task = computed(() => store.db.tasks.find((item: VideoTask) => item.id === String(route.params.id)))
 const selected = ref(0)
 const stage = computed(() => task.value?.stages[selected.value])
+const executions = computed(() =>
+  (store.db.executions ?? []).filter((run) => run.taskId === task.value?.id && run.output),
+)
 const busy = ref('')
 const dirty = ref(false)
+const evaluationState = ref({ dirty: false, busy: false })
 const scriptDraft = ref('')
 const characterDraft = ref<Character[]>([])
 const shotDraft = ref<VideoShot[]>([])
@@ -80,9 +89,24 @@ const shotFields = [
   { key: 'description', label: '画面描述' },
   { key: 'character', label: '出场角色' },
   { key: 'camera', label: '镜头语言' },
+  { key: 'cameraMovement', label: '运镜方式' },
+  { key: 'cameraDirection', label: '运动方向' },
+  { key: 'cameraSpeed', label: '运动速度' },
+  { key: 'shotSize', label: '景别' },
+  { key: 'cameraAngle', label: '机位角度' },
+  { key: 'lens', label: '焦段 / 镜头质感' },
+  { key: 'composition', label: '构图' },
+  { key: 'transition', label: '转场' },
   { key: 'action', label: '角色动作' },
   { key: 'emotion', label: '情绪' },
   { key: 'sound', label: '声音' },
+  { key: 'dialogue', label: '台词' },
+  { key: 'voiceover', label: '旁白' },
+  { key: 'music', label: '音乐' },
+  { key: 'soundEffect', label: '音效' },
+  { key: 'screenText', label: '屏幕文字' },
+  { key: 'safeArea', label: '安全区 / 竖屏构图' },
+  { key: 'negativePrompt', label: '负面提示词' },
   { key: 'firstPrompt', label: '首帧 Prompt' },
   { key: 'lastPrompt', label: '尾帧 Prompt' },
   { key: 'bridge', label: '剧情桥 / 过渡' },
@@ -102,6 +126,7 @@ function loadDraft() {
 watch(
   () => task.value?.id,
   () => {
+    evaluationState.value = { dirty: false, busy: false }
     selected.value = Math.max(0, Math.min(task.value?.stageIndex ?? 0, (task.value?.stages.length ?? 1) - 1))
     loadDraft()
   },
@@ -117,6 +142,7 @@ watch(
   () => [route.hash, task.value?.id],
   async () => {
     if (route.hash === '#logs' || route.hash === '#review-preview') {
+      if (route.hash === '#logs' && !detailPanels.value.includes('logs')) detailPanels.value.push('logs')
       await nextTick()
       const target = route.hash === '#logs' ? logsElement.value : document.getElementById('review-preview')
       target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -152,20 +178,25 @@ const actions: { key: TaskAction; label: string; danger?: boolean }[] = [
   { key: 'retry', label: '重试' },
   { key: 'skip', label: '跳过当前阶段' },
 ]
-function reviewReason(action: 'approve' | 'reject') {
-  if (!task.value) return '任务不存在。'
-  return reviewActionReason(store.db, task.value, action, {
-    permitted: auth.can('tasks.update'),
-    available: isMockMode,
-    busy: blocked.value,
-    dirty: dirty.value,
-  })
-}
+const productionStatusDescription = computed(() => {
+  if (!task.value) return ''
+  if (task.value.approved && task.value.status === 'SUCCESS') return '生产已完成并通过最终人工审核，当前任务已进入可交付状态。'
+  switch (task.value.status) {
+    case 'QUEUED': return '任务已排队，等待生产开始。'
+    case 'RUNNING': return '任务正在生产，请等待当前阶段完成。'
+    case 'WAITING': return '任务正在等待生产继续，可在生产控制中恢复或取消。'
+    case 'FAILED': return '生产未完成，可在生产控制中重试、继续等待或更换模型重新执行。'
+    case 'REVIEWING': return '生产已完成，当前可进入最终人工审核。'
+    case 'SUCCESS': return '生产已完成，当前可进入最终人工审核；通过后才会进入可交付状态。'
+    case 'CANCELLED': return '任务已取消，当前没有可继续的生产流程。'
+    default: return '请根据当前生产状态处理任务。'
+  }
+})
 function allowed(action: TaskAction) {
   const value = task.value
   if (!value) return false
   if (!allowedActions(value).includes(action)) return false
-  if (action === 'approve' || action === 'reject') return !reviewReason(action)
+  if (action === 'approve' || action === 'reject') return false // ReviewFeedbackPanel owns review transactions.
   return true
 }
 async function act(action: TaskAction) {
@@ -294,10 +325,6 @@ function isJson(value: string | undefined) {
 </script>
 
 <template>
-  <section v-if="task" class="panel">
-    <h3>内容系列：{{ store.db.series?.find(row => row.id === task?.seriesId)?.name || (task.seriesId ? '已关联系列' : '未关联') }}</h3>
-    <pre v-if="task.request.seriesContext" style="white-space:pre-wrap">{{ task.request.seriesContext }}</pre>
-  </section>
   <main class="page-stack detail">
     <PageHeader
       :title="task?.title || '任务详情'"
@@ -319,14 +346,13 @@ function isJson(value: string | undefined) {
       show-icon
       :message="String(store.error)"
     />
-    <a-alert
-      v-if="isMockMode"
-      type="info"
-      show-icon
-      message="Mock 演示，不是真实视频"
-      description="当前展示的是模拟生产数据。JSON 制作资料包含脚本、角色、分镜、参数和日志；审核通过后可下载项目内 Mock 示例视频，该视频不是当前任务生成结果。"
-    />
     <template v-if="task">
+      <p>内容系列：{{ store.db.series?.find(row => row.id === task?.seriesId)?.name || '未关联' }}</p>
+      <pre v-if="task.request.seriesContext" style="white-space:pre-wrap">{{ task.request.seriesContext }}</pre>
+      <TaskReviewPreview
+        :task="task"
+        :dirty="dirty || evaluationState.dirty"
+      />
       <section
         class="panel overview"
         aria-labelledby="pipeline-heading"
@@ -347,6 +373,9 @@ function isJson(value: string | undefined) {
           :show-info="false"
           stroke-color="#635bdb"
         />
+        <p class="status-guidance" data-testid="task-status-guidance" role="status">
+          {{ productionStatusDescription }}
+        </p>
         <div class="meta">
           <span>当前：{{ task.stages[task.stageIndex]?.name || '暂无阶段' }}</span
           ><span>耗时 {{ task.elapsed }}s / 预计 {{ task.estimated }}s</span
@@ -368,26 +397,40 @@ function isJson(value: string | undefined) {
           aria-label="生产阶段"
         >
           <div class="stage-rail">
-            <button
+            <div
               v-for="(item, index) in task.stages"
               :key="`${item.key}-${index}`"
-              type="button"
-              class="stage-button"
-              :class="{ selected: selected === index }"
-              :aria-pressed="selected === index"
-              aria-controls="stage-inspector"
-              @click="selected = index"
+              class="stage-step"
             >
-              <span class="stage-index">{{ String(index + 1).padStart(2, '0') }}</span>
-              <span class="stage-name">{{ item.name }}</span>
-              <span
-                class="stage-status"
-                :class="item.status"
-                >{{
-                  { pending: '待执行', running: '进行中', success: '已完成', failed: '失败' }[item.status]
-                }}</span
+              <button
+                type="button"
+                class="stage-button"
+                :class="{ selected: selected === index }"
+                :aria-pressed="selected === index"
+                aria-controls="stage-inspector"
+                @click="selected = index"
               >
-            </button>
+                <span class="stage-card-head">
+                  <span class="stage-name">{{ item.name }}</span>
+                  <span
+                    class="stage-status"
+                    :class="item.status"
+                    >{{
+                      { pending: '待执行', running: '进行中', success: '已完成', failed: '失败' }[item.status]
+                    }}</span
+                  >
+                </span>
+                <span class="stage-card-meta">
+                  <span>耗时 {{ item.duration ?? 0 }}s</span>
+                  <span>{{ item.score ?? '暂无评分' }}</span>
+                </span>
+              </button>
+              <span
+                v-if="index < task.stages.length - 1"
+                class="stage-arrow"
+                aria-hidden="true"
+              >→</span>
+            </div>
           </div>
           <p
             v-if="!task.stages.length"
@@ -401,7 +444,10 @@ function isJson(value: string | undefined) {
           role="group"
           aria-labelledby="actions-heading"
         >
-          <h3 id="actions-heading">任务操作</h3>
+          <h3 id="actions-heading">生产控制</h3>
+          <p class="muted control-description">
+            用于暂停、继续、重试、等待、取消任务，或更换模型重新执行。
+          </p>
           <div class="actions">
             <a-button
               :disabled="blocked || dirty || !['WAITING', 'FAILED'].includes(task.status)"
@@ -441,93 +487,131 @@ function isJson(value: string | undefined) {
             仅允许跳过配音或字幕等可选阶段，质量门与最终人工审核不可跳过。超时任务可继续等待一次，避免无限运行。
           </p>
         </div>
-      </section>
-
-      <TaskReviewPreview
-        :task="task"
-        :dirty="dirty"
-      />
-
-      <section class="panel overview" aria-labelledby="manual-review-heading" data-testid="manual-review">
-        <h2 id="manual-review-heading">最终人工审核</h2>
-        <p>请先检查上方已保存内容。通过后进入 SUCCESS（已完成），不等于外部发布；驳回后进入 FAILED，可修改内容并重试。</p>
-        <div class="actions">
-          <a-button
-            type="primary"
-            :loading="busy === 'approve'"
-            :disabled="!!reviewReason('approve')"
-            aria-describedby="approve-reason"
-            @click="act('approve')"
-          >人工通过</a-button>
-          <a href="#review-preview">驳回 / 要求修改：填写预览中的审核问题表单</a>
-        </div>
-        <p id="approve-reason" role="status">{{ reviewReason('approve') || '可人工通过：审核材料与质量、安全检查已就绪。' }}</p>
-        <p id="reject-reason" role="status">{{ reviewReason('reject') || '可驳回：保留已保存内容、日志及执行记录，等待人工返工。' }}</p>
-      </section>
-
-      <section
-        id="stage-inspector"
-        class="panel stage-content"
-        aria-label="阶段执行详情"
-      >
-        <p class="eyebrow">阶段执行详情 · 输入 / 输出 / 参数</p>
-        <template v-if="stage">
-          <div class="section-head">
-            <h2>{{ stage.name }}</h2>
-            <span class="chip">{{ stage.key }}</span>
-          </div>
-          <dl class="stage-meta">
-            <div>
-              <dt>Model</dt>
-              <dd>{{ stage.model || '未分配' }}</dd>
-            </div>
-            <div>
-              <dt>工作流</dt>
-              <dd>{{ stage.workflow || '未分配' }}</dd>
-            </div>
-            <div>
-              <dt>Seed</dt>
-              <dd>{{ stage.seed ?? '—' }}</dd>
-            </div>
-            <div>
-              <dt>Duration</dt>
-              <dd>{{ stage.duration }}s</dd>
-            </div>
-            <div>
-              <dt>Score</dt>
-              <dd>{{ stage.score ?? '暂无评分' }}</dd>
-            </div>
-          </dl>
-          <a-alert
-            v-if="stage.error"
-            type="error"
-            show-icon
-            :message="stage.error"
-          />
-          <div class="io-grid">
-            <div>
-              <h3>Input / 输入</h3>
-              <JsonCode v-if="isJson(stage.input)" :value="stage.input" />
-              <pre v-else>{{ pretty(stage.input) }}</pre>
-            </div>
-            <div>
-              <h3>Output / 输出</h3>
-              <JsonCode v-if="isJson(stage.output)" :value="stage.output" />
-              <pre v-else>{{ pretty(stage.output) }}</pre>
-            </div>
-          </div>
-          <h3>Prompt / 提示词</h3>
-          <JsonCode v-if="isJson(stage.prompt)" :value="stage.prompt" />
-          <pre v-else>{{ stage.prompt || '暂无提示词' }}</pre>
-        </template>
-        <div
-          v-else
-          class="empty-state"
+        <section
+          id="stage-inspector"
+          class="panel stage-content pipeline-stage-detail"
+          aria-label="阶段执行详情"
         >
-          选择阶段以检查输入、输出与生成参数。
-        </div>
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">生产流程对应详情</p>
+              <h2>阶段执行详情 · {{ stage?.name || '请选择生产节点' }}</h2>
+            </div>
+            <span v-if="stage" class="chip">{{ stage.key }}</span>
+          </div>
+          <template v-if="stage">
+            <dl class="stage-meta">
+              <div>
+                <dt>Model</dt>
+                <dd>{{ stage.model || '未分配' }}</dd>
+              </div>
+              <div>
+                <dt>工作流</dt>
+                <dd>{{ stage.workflow || '未分配' }}</dd>
+              </div>
+              <div>
+                <dt>Seed</dt>
+                <dd>{{ stage.seed ?? '—' }}</dd>
+              </div>
+              <div>
+                <dt>Duration</dt>
+                <dd>{{ stage.duration }}s</dd>
+              </div>
+              <div>
+                <dt>Score</dt>
+                <dd>{{ stage.score ?? '暂无评分' }}</dd>
+              </div>
+            </dl>
+            <a-alert v-if="stage.error" type="error" show-icon :message="stage.error" />
+            <div class="io-grid">
+              <div>
+                <h3>Input / 输入</h3>
+                <JsonCode v-if="isJson(stage.input)" :value="stage.input" />
+                <pre v-else>{{ pretty(stage.input) }}</pre>
+              </div>
+              <div>
+                <h3>Output / 输出</h3>
+                <JsonCode v-if="isJson(stage.output)" :value="stage.output" />
+                <pre v-else>{{ pretty(stage.output) }}</pre>
+              </div>
+            </div>
+            <h3>Prompt / 提示词</h3>
+            <JsonCode v-if="isJson(stage.prompt)" :value="stage.prompt" />
+            <pre v-else>{{ stage.prompt || '暂无提示词' }}</pre>
+          </template>
+          <div v-else class="empty-state">
+            点击上方生产流水线节点，查看对应的输入、输出、模型、工作流和提示词。
+          </div>
+        </section>
       </section>
 
+      <ReviewFeedbackPanel
+        :key="task.id"
+        class="task-detail-panel"
+        :task="task"
+        variant="final"
+        :dirty="dirty"
+        :external-busy="blocked || evaluationState.busy"
+      />
+      <TaskAssetsPanel
+        :task="task"
+        :dirty="dirty || evaluationState.dirty"
+      />
+      <a-collapse v-model:active-key="detailPanels" class="content-output">
+        <a-collapse-panel key="content-output" header="创作内容与执行输出" force-render>
+          <a-tabs>
+            <a-tab-pane key="script" tab="故事脚本与评分">
+              <h3>脚本</h3>
+              <div class="saved-body script-body">{{ task.script || '脚本尚未产出或不可用' }}</div>
+              <QualityRadar :quality="task.stages.find(s => s.key === 'SCRIPT')?.quality" title="故事脚本评分" />
+            </a-tab-pane>
+            <a-tab-pane key="characters" tab="角色">
+              <h3>角色</h3>
+              <p v-if="!task.characters.length">角色尚未产出或不可用。</p>
+              <div class="storyboard-grid">
+                <article v-for="character in task.characters" :key="character.id" class="storyboard-card">
+                  <h4>{{ character.name }}</h4>
+                  <p>{{ character.age }} · {{ character.gender }} · {{ character.identity }}</p>
+                  <div class="saved-body">
+                    {{ [character.appearance, character.outfit, character.expression, character.pose].filter(Boolean).join('\n') }}
+                  </div>
+                </article>
+              </div>
+            </a-tab-pane>
+            <a-tab-pane key="storyboard" tab="分镜与评分">
+              <h3>分镜 / 图像提示词</h3>
+              <QualityRadar :quality="task.stages.find(s => s.key === 'STORYBOARD')?.quality" title="分镜评分" />
+              <p v-if="!task.shots.length">分镜尚未产出或不可用。</p>
+              <div class="storyboard-grid">
+                <article v-for="(shot, index) in task.shots" :key="shot.id" class="storyboard-card">
+                  <h4>分镜 {{ index + 1 }} · {{ shot.start }}–{{ shot.end }}s</h4>
+                  <p v-for="field in shotFields" :key="field.key" class="saved-body">
+                    <strong>{{ field.label }}：</strong>{{ shot[field.key] || '暂无' }}
+                  </p>
+                </article>
+              </div>
+            </a-tab-pane>
+            <a-tab-pane key="executions" tab="执行输出">
+              <section class="execution-material" aria-label="已保存执行输出">
+                <h3>已保存执行输出</h3>
+                <p v-if="!executions.length" class="saved-note">暂无已保存执行输出。</p>
+                <details v-for="run in executions" :key="run.id">
+                  <summary>
+                    已保存执行输出 · {{ run.stageKey || run.stageId }} · {{ run.status }} · {{ run.id }}
+                  </summary>
+                  <p>
+                    产出时间 {{ run.finishedAt || run.startedAt }}；这是该次执行的原始材料，不替代后续人工保存的创作内容。
+                  </p>
+                  <JsonCode v-if="isJson(run.output)" :value="run.output" />
+                  <div v-else class="saved-body">{{ run.output }}</div>
+                </details>
+              </section>
+            </a-tab-pane>
+          </a-tabs>
+        </a-collapse-panel>
+      </a-collapse>
+      <a-collapse v-model:active-key="detailPanels">
+      <a-collapse-panel key="editor" header="编辑脚本、角色与分镜" force-render>
       <section
         v-if="task.kind === 'video'"
         class="panel editor"
@@ -725,16 +809,21 @@ function isJson(value: string | undefined) {
         </a-tabs>
       </section>
 
+      </a-collapse-panel>
+      <a-collapse-panel key="quality" header="阶段评估与质量建议">
       <section class="panel quality">
+        <RealStageEvaluation v-if="!isMockMode && auth.can('tasks.update')" :task="task" @state="evaluationState = $event" />
+        <a-alert v-if="!isMockMode" type="info" show-icon message="真实任务：支持独立 LLM 阶段评估；完整故事→分镜→视频自动编排尚未配置，单次生成成功不代表质量通过。" />
         <div class="section-head">
           <h2>Quality Gate · 质量检查与改进建议</h2>
           <span
-            v-if="task.quality"
+            v-if="task.kind === 'article' && task.quality"
             class="quality-score"
             >{{ task.quality.score }} <small>/ 阈值 {{ task.quality.threshold }}</small></span
           >
         </div>
-        <template v-if="task.quality">
+        <a-alert v-if="task.kind === 'video'" type="info" message="视频无 AI 综合分或分数门槛；故事和分镜文字评分单独展示。成片由人工观看审核，技术检查不代表内容质量认可。历史 Mock 成片评分不再使用。" />
+        <template v-if="task.kind === 'article' && task.quality">
           <a-alert
             :type="task.quality.passed ? 'success' : 'warning'"
             show-icon
@@ -772,7 +861,7 @@ function isJson(value: string | undefined) {
           <p class="muted">
             人工审核：{{
               task.approved ? '已通过' : '尚未通过'
-            }}。人工通过和驳回位于审核内容预览下方；重试与跳过位于任务操作区。
+            }}。通过和驳回位于下方的最终人工审核区域；重试与跳过位于生产控制区。
           </p>
         </template>
         <p
@@ -782,6 +871,8 @@ function isJson(value: string | undefined) {
           质量评估尚未生成，阶段完成后会展示评分细则与建议。
         </p>
       </section>
+      </a-collapse-panel>
+      <a-collapse-panel key="logs" header="运行日志与执行历史">
       <ProductionTracePanel :task-id="task.id" />
       <section
         id="logs"
@@ -813,6 +904,8 @@ function isJson(value: string | undefined) {
           </li>
         </ol>
       </section>
+      </a-collapse-panel>
+      </a-collapse>
     </template>
     <a-drawer
       v-model:open="configOpen"
@@ -890,7 +983,22 @@ function isJson(value: string | undefined) {
 <style scoped>
 .detail {
   min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   overflow-wrap: anywhere;
+}
+/* Only detail-page module shells: keep shared components' dialog defaults intact. */
+.detail > .panel,
+.detail > .task-detail-panel,
+.detail > .ant-collapse {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+}
+.detail > .panel,
+.detail > .task-detail-panel {
+  padding: 24px;
 }
 .overview,
 .stage-content,
@@ -936,6 +1044,16 @@ function isJson(value: string | undefined) {
   color: #777488;
   margin: 12px 0 20px;
 }
+.status-guidance {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-left: 3px solid #635bdb;
+  border-radius: 6px;
+  background: #f7f5ff;
+  color: #514b79;
+  font-size: 13px;
+  line-height: 1.7;
+}
 .actions {
   display: flex;
   gap: 8px;
@@ -952,21 +1070,46 @@ function isJson(value: string | undefined) {
   margin-top: 20px;
   padding-top: 4px;
 }
+.control-description {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.7;
+}
 .overview {
   border: 1px solid #ddd8f0;
   border-radius: 16px;
   background: #fff;
 }
+.pipeline-stage-detail {
+  margin-top: 24px;
+  border: 1px solid #e5e2f0;
+  border-radius: 14px;
+  background: #fbfaff;
+}
 .stage-list {
   min-width: 0;
+  overflow: hidden;
+}
+.stage-step {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.stage-step .stage-button {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
 }
 .stage-button {
   display: flex;
-  align-items: center;
-  width: 100%;
-  gap: 10px;
-  padding: 14px 10px;
-  margin-top: 6px;
+  flex-direction: column;
+  align-items: stretch;
+  width: 220px;
+  min-height: 92px;
+  gap: 12px;
+  padding: 14px;
+  margin: 0;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 9px;
@@ -983,14 +1126,23 @@ function isJson(value: string | undefined) {
 .stage-button:focus-visible {
   outline: 2px solid #635bdb;
 }
-.stage-index {
-  font-size: 12px;
-  color: #9691ab;
+.stage-card-head,
+.stage-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 .stage-name {
-  flex: 1;
   min-width: 0;
+  font-weight: 650;
   overflow-wrap: anywhere;
+}
+.stage-card-meta {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  color: #888398;
+  font-size: 12px;
 }
 .stage-status {
   font-size: 11px;
@@ -1032,8 +1184,8 @@ function isJson(value: string | undefined) {
 .io-grid > div {
   min-width: 0;
 }
-.detail > .stage-content pre:not(.json-code),
-.detail > .editor pre:not(.json-code) {
+.detail .stage-content pre:not(.json-code),
+.detail .editor pre:not(.json-code) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -1044,11 +1196,10 @@ function isJson(value: string | undefined) {
     12px/1.8 ui-monospace,
     SFMono-Regular,
     monospace;
-  max-height: 380px;
-  overflow: auto;
+  max-height: none;
 }
 .detail :deep(.json-code) {
-  max-height: 380px;
+  max-height: none;
 }
 .editor-head {
   margin-bottom: 16px;
@@ -1079,8 +1230,7 @@ function isJson(value: string | undefined) {
   border: 1px solid #eeedf5;
   border-radius: 8px;
   margin-top: 10px;
-  max-height: 420px;
-  overflow: auto;
+  overflow-x: auto;
 }
 .diff-row pre {
   margin: 0;
@@ -1157,8 +1307,6 @@ function isJson(value: string | undefined) {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 480px;
-  overflow: auto;
 }
 .logs li {
   display: grid;
@@ -1205,6 +1353,12 @@ function isJson(value: string | undefined) {
     grid-template-columns: 1fr 1fr;
   }
 }
+@media (max-width: 760px) {
+  .detail > .panel,
+  .detail > .task-detail-panel {
+    padding: 16px;
+  }
+}
 @media (max-width: 700px) {
   .stage-button {
     font-size: 12px;
@@ -1246,19 +1400,27 @@ function isJson(value: string | undefined) {
 </style>
 <style scoped>
 .stage-rail {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
   min-width: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   gap: 8px;
+  overflow: hidden;
+  padding: 2px 2px 8px;
 }
 .stage-rail .stage-button {
-  margin: 0;
   background: #f8f7fb;
   border-color: #eeedf5;
 }
 .stage-rail .stage-button.selected {
   background: #f0edff;
   border-color: #9389dc;
+}
+.stage-arrow {
+  flex: 0 0 auto;
+  color: #9a94b0;
+  font-size: 24px;
+  line-height: 1;
 }
 .config-fields {
   display: grid;
@@ -1271,7 +1433,14 @@ function isJson(value: string | undefined) {
 }
 @media (max-width: 700px) {
   .stage-rail {
-    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .stage-step {
+    flex-basis: 100%;
+  }
+  .stage-button {
+    min-height: 86px;
+    padding: 12px;
   }
 }
 </style>

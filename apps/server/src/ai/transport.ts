@@ -5,7 +5,7 @@ import { HttpException } from '@nestjs/common'
 export class AiError extends HttpException {
   constructor(public readonly code: string, public readonly outcomeUnknown = false) {
     super({ code, message: code, outcomeUnknown }, code === 'FORBIDDEN' ? 403 : code === 'NOT_FOUND' ? 404 :
-      /UNSAFE|ACTIVE|UNKNOWN_OUTCOME/.test(code) ? 409 : /TIMEOUT|PROVIDER|NETWORK/.test(code) ? 502 : 400)
+      /UNSAFE|ACTIVE|UNKNOWN_OUTCOME|QUALITY_BUSY/.test(code) ? 409 : /TIMEOUT|PROVIDER|NETWORK/.test(code) ? 502 : 400)
   }
 }
 export function classify(error: unknown): string {

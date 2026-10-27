@@ -5,7 +5,7 @@ export default defineConfig({
   timeout: 30000,
   fullyParallel: false,
   workers: 1,
-  use: { baseURL: `http://127.0.0.1:${port}`, screenshot: 'only-on-failure', trace: 'retain-on-failure' },
+  use: { channel: process.env.PLAYWRIGHT_CHANNEL, baseURL: `http://127.0.0.1:${port}`, screenshot: 'only-on-failure', trace: 'retain-on-failure' },
   webServer: {
     command: `pnpm dev:web --port ${port} --strictPort`,
     url: `http://127.0.0.1:${port}`,

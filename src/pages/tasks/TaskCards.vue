@@ -5,6 +5,8 @@ import { message } from 'ant-design-vue'
 import { useFactoryStore } from '../../stores/factory'
 import StatusBadge from '../../components/StatusBadge.vue'
 import TaskReviewPreview from '../../components/TaskReviewPreview.vue'
+import TaskAssetsPanel from '../../components/TaskAssetsPanel.vue'
+import ReviewFeedbackPanel from '../../components/ReviewFeedbackPanel.vue'
 import { TASK_STATUS_LABELS } from '../../types'
 import type { TaskAction, TaskStatus, VideoTask } from '../../types'
 import { allowedActions, reviewActionReason } from '../../services/pipeline'
@@ -25,6 +27,8 @@ const seriesNames = computed(() => new Map((store.db.series ?? []).map(row => [r
 const previewId = ref('')
 const previewMode = ref<'core' | 'delivery' | 'review'>('core')
 const previewTask = computed(() => store.db.tasks.find(task => task.id === previewId.value))
+const showDelivery = computed(() => previewMode.value === 'delivery' ||
+  (previewMode.value === 'review' && previewTask.value?.status === 'SUCCESS' && previewTask.value.approved))
 const previewOpen = computed({
   get: () => !!previewTask.value,
   set: (open: boolean) => {
@@ -91,28 +95,15 @@ function openDelivery(task: VideoTask) {
   previewMode.value = 'delivery'
 }
 function canReview(task: VideoTask) {
-  return task.status === 'REVIEWING' && !reviewActionReason(store.db, task, 'approve', {
+  return isMockMode ? !reviewActionReason(store.db, task, 'reject', {
     permitted: auth.can('tasks.update'),
     available: isMockMode,
     busy: store.loading || !!pending.value[task.id],
-  })
+  }) : auth.can('tasks.update') && !task.approved && ['SUCCESS', 'REVIEWING'].includes(task.status) && !store.loading
 }
 function openReview(task: VideoTask) {
   previewId.value = task.id
   previewMode.value = 'review'
-}
-function reviewReason(action: 'approve' | 'reject') {
-  if (!previewTask.value) return '任务不存在。'
-  return reviewActionReason(store.db, previewTask.value, action, {
-    permitted: auth.can('tasks.update'),
-    available: isMockMode,
-    busy: store.loading || !!pending.value[previewTask.value.id],
-  })
-}
-async function review(action: 'approve' | 'reject') {
-  const task = previewTask.value
-  if (!task || reviewReason(action)) return
-  await act(task, action)
 }
 function progress(task: VideoTask) {
   return Math.max(0, Math.min(100, Number(task.progress) || 0))
@@ -264,21 +255,21 @@ function seriesLabel(task: VideoTask) {
     >
       <template v-if="previewTask">
         <TaskReviewPreview
+          v-if="!showDelivery"
           :task="previewTask"
-          :display-mode="previewMode === 'review'
-            ? (previewTask.status === 'SUCCESS' && previewTask.approved ? 'delivery' : 'core')
-            : previewMode"
+          :display-mode="previewMode === 'review' ? 'full' : 'core'"
         />
-        <section v-if="previewMode === 'review' && previewTask.status === 'REVIEWING'" class="list-review-actions" data-testid="list-review-actions">
-          <h3>快捷审核</h3>
-          <p id="list-approve-reason">{{ reviewReason('approve') || '审核材料已就绪，可直接通过。' }}</p>
-          <p id="list-reject-reason">{{ reviewReason('reject') || '可驳回并保留内容，返回任务后继续返工。' }}</p>
-          <div class="row-actions">
-            <a-button type="primary" :disabled="!!reviewReason('approve')" @click="review('approve')">人工通过</a-button>
-            <span>驳回 / 要求修改：请填写上方「人工审核与历史防错」表单。</span>
-            <RouterLink :to="`/tasks/${previewTask.id}`">进入详情处理</RouterLink>
-          </div>
-        </section>
+        <ReviewFeedbackPanel
+          v-if="previewMode === 'review' && previewTask.status !== 'SUCCESS'"
+          :key="previewTask.id"
+          :task="previewTask"
+          :external-busy="store.loading || !!pending[previewTask.id]"
+        />
+        <TaskAssetsPanel
+          v-if="showDelivery || (previewMode === 'core' && previewTask.status === 'SUCCESS' && previewTask.approved)"
+          :task="previewTask"
+          delivery-only
+        />
       </template>
     </a-modal>
   </div>
@@ -523,7 +514,7 @@ function seriesLabel(task: VideoTask) {
   max-height: calc(100vh - 132px);
 }
 :global(.video-preview-modal .ant-modal-body) {
-  overflow: hidden;
+  overflow-y: auto;
 }
 :global(.video-preview-modal .review-preview) {
   padding-top: 8px;
@@ -536,7 +527,7 @@ function seriesLabel(task: VideoTask) {
   max-height: calc(100vh - 320px);
 }
 :global(.video-preview-modal .review-preview video) {
-  max-height: calc(100dvh - 460px) !important;
+  max-height: min(36dvh, 320px) !important;
   object-fit: contain;
 }
 :global(.video-preview-modal .review-preview.display-core) {
@@ -560,12 +551,6 @@ function seriesLabel(task: VideoTask) {
 :global(.video-preview-modal .review-preview.display-core .notice) {
   margin: 4px 0;
   font-size: 12px;
-}
-:global(.video-preview-modal .review-preview.display-core .delivery-heading) {
-  display: none;
-}
-:global(.video-preview-modal .review-preview.display-core .delivery-actions) {
-  margin-top: 0;
 }
 :global(.video-preview-modal .list-review-actions) {
   margin-top: 8px;

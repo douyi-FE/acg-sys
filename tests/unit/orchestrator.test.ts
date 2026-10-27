@@ -6,6 +6,7 @@ import { pipelineDefinitions } from '../../src/orchestrator/definitions'
 import { createSeed, createTask, createStages } from '../../src/services/seed'
 import { createMockApi, STORAGE_KEY } from '../../src/services/mock'
 import { assertDatabase, assertRequest } from '../../src/services/validation'
+import { mockStageOutput } from '../../src/services/pipeline'
 import type { VideoRequest } from '../../src/types'
 
 const request: VideoRequest = {
@@ -49,7 +50,7 @@ describe('QualityGate', () => {
     db.qualityConfigs = [{ stageId: 'SCRIPT', threshold: 75, criteria: ['结构'] }]
     const gate = new QualityGate()
     expect(gate.evaluate(db, 'SCRIPT', 75, 'video')).toMatchObject({ passed: true, threshold: 75 })
-    expect(gate.evaluate(db, 'QA', 75, 'video').passed).toBe(false)
+    expect(() => gate.evaluate(db, 'QA', 75, 'video')).toThrow('不进行 AI 评分')
     expect(gate.evaluate(db, 'SCRIPT', 74, 'video').criteria[0]?.name).toBe('Mock 结构')
     expect(() => gate.evaluate(db, 'QA', NaN, 'video')).toThrow()
   })
@@ -84,7 +85,7 @@ describe('Orchestrator', () => {
       stageKey: 'SCRIPT',
       stageIndex: 0,
       seed: 842103,
-      quality: null,
+      quality: { score: 96, passed: true, source: 'Mock' },
     })
     expect(JSON.parse(db.executions?.[0]?.prompt ?? '{}')).toEqual(request)
     expect(db.traces?.[0]?.id).toBe(db.executions?.[0]?.traceId)
@@ -101,14 +102,15 @@ describe('Orchestrator', () => {
   })
   it('质量自动重试保留失败证据和 attempt，不将 QUEUED 误记成功', () => {
     const { db, task, engine, time } = setup('quality')
-    for (let i = 0; i < 12; i++) engine.tick(db, time + i)
-    const failure = db.executions?.find((e) => e.stageId === 'QA')
+    for (let i = 0; i < 2; i++) engine.tick(db, time + i)
+    const failure = db.executions?.find((e) => e.stageId === 'SCRIPT')
     expect(failure).toMatchObject({ status: 'FAILED', error: { type: 'quality' } })
     expect(failure?.quality).toMatchObject({ passed: false, score: 65, threshold: 90 })
     db.settings.threshold = 0
     expect(failure?.quality?.threshold).toBe(90)
     expect(task.retries).toBe(1)
     engine.tick(db, time + 12)
+    engine.tick(db, time + 13)
     expect(db.executions?.filter((e) => e.stageId === 'SCRIPT').map((e) => e.attempt)).toEqual([1, 2])
   })
   it('按 stage 的 QualityGate 真正阻止后续执行', () => {
@@ -183,6 +185,43 @@ describe('Orchestrator', () => {
 })
 
 describe('持久化升级与多标签页', () => {
+  it('历史分镜缺少新增字段时仍通过校验，并在读取时补齐导演默认值', () => {
+    const data = new Map<string, string>()
+    const storage = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => data.set(key, value),
+    }
+    const seed = createSeed()
+    const task = createTask(request)
+    task.shots = [{
+      id: 'legacy-shot', start: 0, end: 1, description: '旧画面', character: '人',
+      camera: '固定中景', action: '站立', emotion: '平静', sound: '环境音',
+      firstPrompt: '首帧', lastPrompt: '尾帧', bridge: '衔接', continuity: '连续',
+    }]
+    seed.tasks.push(task)
+    storage.setItem(STORAGE_KEY, JSON.stringify(seed))
+    const restored = createMockApi({ storage }).refresh()
+    expect(restored.tasks[0]?.shots[0]).toMatchObject({
+      shotSize: '中景', cameraMovement: '固定', safeArea: expect.any(String),
+    })
+    expect(() => assertDatabase(seed)).not.toThrow()
+  })
+
+  it('Mock 分镜包含三种景别和不同运镜，PROMPT 与字幕使用结构化字段', () => {
+    const db = createSeed()
+    const task = createTask(request)
+    task.script = '开场\n发展\n结尾'
+    db.tasks.push(task)
+    mockStageOutput(db, task, 'STORYBOARD')
+    expect(task.shots.map(shot => shot.shotSize)).toEqual(['远景', '中景', '近景'])
+    expect(task.shots.map(shot => shot.cameraMovement)).toEqual(['建立镜头推入', '跟拍 / 横移', '拉远并环绕'])
+    const prompt = mockStageOutput(db, task, 'PROMPT')
+    expect(prompt).toContain('"cameraMovement"')
+    const subtitle = mockStageOutput(db, task, 'SUBTITLE')
+    expect(subtitle).toContain('每一次离开，也可能是新的开始。')
+    expect(subtitle).not.toContain('开场（Mock 基于已保存故事）')
+  })
+
   it('旧 v2 optional 字段可缺省，事务写 v3；交错实例写入保留双方任务', () => {
     const data = new Map<string, string>()
     const storage = {

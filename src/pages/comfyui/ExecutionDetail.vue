@@ -129,13 +129,22 @@ async function cancel() {
           </div>
         </dl>
         <p class="muted">取消本地请求不保证远端 GPU 作业停止。</p>
-        <a-button
-          block
-          :loading="busy"
+        <a-popconfirm
+          title="确认取消这次执行？"
+          description="会请求停止本地执行；远端 GPU 作业可能仍在运行，取消结果以服务端状态为准。"
+          ok-text="确认取消"
+          cancel-text="暂不取消"
           :disabled="busy || !['RUNNING', 'QUEUED'].includes(execution.state)"
-          @click="cancel"
-          >取消执行</a-button
+          :ok-button-props="{ loading: busy, disabled: busy }"
+          @confirm="cancel"
         >
+          <a-button
+            block
+            :loading="busy"
+            :disabled="busy || !['RUNNING', 'QUEUED'].includes(execution.state)"
+            >取消执行</a-button
+          >
+        </a-popconfirm>
       </aside>
     </div>
     <section class="panel failure-note">

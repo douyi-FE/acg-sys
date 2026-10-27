@@ -15,7 +15,7 @@ const videoStages = [
   ['AUDIO', '模拟配音'],
   ['SUBTITLE', '字幕文本'],
   ['COMPOSE', '模拟合成'],
-  ['QA', '质量门限'],
+  ['QA', '技术检查 / 人工审核准备'],
   ['PUBLISH', '人工审核'],
 ] as const
 

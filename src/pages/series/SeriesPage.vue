@@ -80,6 +80,11 @@ async function saveFeedback(row: ReviewFeedback, status = row.status) {
     feedbackError.value = cause instanceof Error ? cause.message : '保存反馈失败'
   } finally { feedbackBusy.value = false }
 }
+function feedbackStatusPrompt(status: ReviewFeedback['status']) {
+  if (status === 'resolved') return '确认将这条反馈标记为已解决？后续生成将不再按待解决问题优先使用。'
+  if (status === 'archived') return '确认归档这条反馈？归档后不会参与后续生成规则，但记录仍会保留。'
+  return '确认重新启用这条反馈？它将重新参与后续生成规则。'
+}
 
 function reset() {
   Object.assign(form, { name: '', description: '', style: '', coverUrl: '', avatarUrl: '' })
@@ -201,9 +206,39 @@ async function save() {
                   <a-textarea :value="summaries[row.id] ?? row.summary" :maxlength="4000" :rows="2" aria-label="防错摘要" :disabled="feedbackBusy || store.loading" @input="summaries[row.id] = ($event.target as HTMLTextAreaElement).value" />
                   <a-space wrap>
                     <a-button :disabled="feedbackBusy || store.loading" @click="saveFeedback(row)">保存摘要</a-button>
-                    <a-button v-if="row.status === 'open'" :disabled="feedbackBusy || store.loading" @click="saveFeedback(row, 'resolved')">标记已解决</a-button>
-                    <a-button v-if="row.status !== 'archived'" :disabled="feedbackBusy || store.loading" @click="saveFeedback(row, 'archived')">归档</a-button>
-                    <a-button v-if="row.status !== 'open'" :disabled="feedbackBusy || store.loading" @click="saveFeedback(row, 'open')">重新启用</a-button>
+                    <a-popconfirm
+                      v-if="row.status === 'open'"
+                      :title="feedbackStatusPrompt('resolved')"
+                      ok-text="确认解决"
+                      cancel-text="取消"
+                      :disabled="feedbackBusy || store.loading"
+                      :ok-button-props="{ loading: feedbackBusy, disabled: feedbackBusy || store.loading }"
+                      @confirm="saveFeedback(row, 'resolved')"
+                    >
+                      <a-button :disabled="feedbackBusy || store.loading">标记已解决</a-button>
+                    </a-popconfirm>
+                    <a-popconfirm
+                      v-if="row.status !== 'archived'"
+                      :title="feedbackStatusPrompt('archived')"
+                      ok-text="确认归档"
+                      cancel-text="取消"
+                      :disabled="feedbackBusy || store.loading"
+                      :ok-button-props="{ loading: feedbackBusy, disabled: feedbackBusy || store.loading }"
+                      @confirm="saveFeedback(row, 'archived')"
+                    >
+                      <a-button :disabled="feedbackBusy || store.loading">归档</a-button>
+                    </a-popconfirm>
+                    <a-popconfirm
+                      v-if="row.status !== 'open'"
+                      :title="feedbackStatusPrompt('open')"
+                      ok-text="确认重新启用"
+                      cancel-text="取消"
+                      :disabled="feedbackBusy || store.loading"
+                      :ok-button-props="{ loading: feedbackBusy, disabled: feedbackBusy || store.loading }"
+                      @confirm="saveFeedback(row, 'open')"
+                    >
+                      <a-button :disabled="feedbackBusy || store.loading">重新启用</a-button>
+                    </a-popconfirm>
                   </a-space>
                 </template>
               </div>

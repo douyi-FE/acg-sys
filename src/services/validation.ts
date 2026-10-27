@@ -151,6 +151,7 @@ const task = shape({
       workflow: string,
       seed: number,
       score: optional(number),
+      quality: optional(quality),
       error: optional(string),
     }),
   ),
@@ -182,6 +183,21 @@ const task = shape({
       lastPrompt: string,
       bridge: string,
       continuity: string,
+      cameraMovement: optional(string),
+      cameraDirection: optional(string),
+      cameraSpeed: optional(string),
+      shotSize: optional(string),
+      cameraAngle: optional(string),
+      lens: optional(string),
+      composition: optional(string),
+      transition: optional(string),
+      dialogue: optional(string),
+      voiceover: optional(string),
+      music: optional(string),
+      soundEffect: optional(string),
+      screenText: optional(string),
+      negativePrompt: optional(string),
+      safeArea: optional(string),
     }),
   ),
   quality: (v) => v === null || quality(v),
@@ -473,8 +489,8 @@ export function assertDatabase(value: unknown): asserts value is Database {
       t.retries < 0 ||
       t.progress < 0 ||
       t.progress > 100 ||
-      (t.status === 'SUCCESS' && (!t.approved || !t.quality?.passed)) ||
-      (t.status === 'REVIEWING' && (t.stageIndex !== keys.length - 1 || !t.quality?.passed))
+      (t.status === 'SUCCESS' && (!t.approved || (t.kind === 'article' && !t.quality?.passed))) ||
+      (t.status === 'REVIEWING' && (t.stageIndex !== keys.length - 1 || (t.kind === 'article' && !t.quality?.passed)))
     ) {
       throw new Error(`持久化任务状态不合法：${t.id}`)
     }

@@ -2,6 +2,180 @@ import { expect, test } from '@playwright/test'
 import { createDemoSeed, createSeed, createTask, createStages } from '../../src/services/seed'
 import { advanceTask } from '../../src/services/pipeline'
 
+for (const kind of ['video', 'article'] as const) {
+  test(`task detail layout isolates ${kind} preview, one review, and assets after pipeline`, async ({ page }) => {
+    const db = createDemoSeed(createSeed())
+    const task = db.tasks.find(task => task.kind === kind)!
+    db.tasks = [task]
+    if (kind === 'video') {
+      let time = Date.parse(task.updatedAt)
+      for (let i = 0; i < 11; i++) advanceTask(db, task, time += db.settings.stageDuration)
+    }
+    task.status = 'REVIEWING'
+    task.stageIndex = task.stages.length - 1
+    task.approved = false
+    await page.addInitScript(value => {
+      if (!localStorage.getItem('acg-content-factory-db'))
+        localStorage.setItem('acg-content-factory-db', value)
+    }, JSON.stringify(db))
+    await page.goto(`/tasks/${task.id}?devMode=demo`)
+    const preview = page.getByTestId('task-review-preview')
+    await expect(preview).toBeVisible()
+    await expect(page.getByRole('region', { name: '最终人工审核', exact: true })).toHaveCount(1)
+    await expect(page.getByRole('heading', { name: '最终人工审核', exact: true })).toHaveCount(1)
+    await expect(page.getByRole('group', { name: '生产控制', exact: true })).toBeVisible()
+    await expect(page.getByTestId('final-review-status')).toContainText('生产已完成，可审核')
+    await expect(page.getByRole('button', { name: '人工通过', exact: true })).toHaveCount(1)
+    await expect(preview.locator('.registered-media, .asset-card, .execution-material, .feedback-panel, [data-testid="task-delivery"]')).toHaveCount(0)
+    const ordered = ['[data-testid="task-review-preview"]', '[data-testid="production-pipeline"]',
+      '#stage-inspector', '.feedback-panel', '[data-testid="task-assets-panel"]', '.content-output']
+    expect(await page.evaluate(selectors => selectors.every((selector, index) => {
+      if (!index) return true
+      return !!(document.querySelector(selectors[index - 1]!)!.compareDocumentPosition(
+        document.querySelector(selector)!,
+      ) & Node.DOCUMENT_POSITION_FOLLOWING)
+    }), ordered)).toBe(true)
+    await expect(page.getByTestId('task-assets-panel').getByRole('heading', { name: '已登记资产 / 执行产物' })).toBeVisible()
+    await page.getByText('运行日志与执行历史', { exact: true }).click()
+    await expect(page.locator('#logs')).toBeVisible()
+    for (const width of [1920, 1440, 761, 760, 700, 600, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+      const modules = await page.locator('.detail > .panel, .detail > .task-detail-panel, .detail > .ant-collapse').evaluateAll(elements =>
+        elements.map(element => {
+          const box = element.getBoundingClientRect()
+          const css = getComputedStyle(element)
+          return {
+            left: box.left, right: box.right, width: box.width,
+            boxSizing: css.boxSizing, maxWidth: css.maxWidth, minWidth: css.minWidth,
+            margin: css.margin, padding: css.padding,
+            collapse: element.classList.contains('ant-collapse'),
+          }
+        }),
+      )
+      expect(modules.length).toBeGreaterThanOrEqual(5)
+      for (const module of modules) {
+        expect(Math.abs(module.left - modules[0]!.left)).toBeLessThan(1)
+        expect(Math.abs(module.right - modules[0]!.right)).toBeLessThan(1)
+        expect(Math.abs(module.width - modules[0]!.width)).toBeLessThan(1)
+        expect(module.boxSizing).toBe('border-box')
+        expect(module.maxWidth).toBe('none')
+        expect(module.minWidth).toBe('0px')
+        expect(module.margin).toBe('0px')
+        if (!module.collapse) expect(module.padding).toBe(width <= 760 ? '16px' : '24px')
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    }
+
+    // The list approval dialog is a separate route, not a second detail review panel.
+    await page.goto('/tasks?devMode=demo')
+    await page.getByRole('button', { name: '人工审批', exact: true }).click()
+    const modal = page.getByRole('dialog')
+    await expect(modal.getByTestId('task-review-preview')).toBeVisible()
+    await expect(modal.locator('.feedback-panel')).toHaveCount(1)
+    for (const width of [1440, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+      const feedback = modal.locator('.feedback-panel')
+      await expect(feedback).not.toHaveClass(/task-detail-panel/)
+      await expect(feedback).not.toHaveClass(/final-review-panel/)
+      await expect(feedback).toHaveCSS('max-width', '1040px')
+      await expect(feedback).toHaveCSS('margin-top', '24px')
+      await expect(feedback).toHaveCSS('padding', width <= 700 ? '16px' : '24px')
+      const bounds = await feedback.boundingBox()
+      expect(bounds!.width).toBeLessThanOrEqual(Math.min(1040, width))
+      expect(bounds!.x).toBeGreaterThanOrEqual(0)
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width)
+    }
+    await expect(modal.getByTestId('task-review-preview').locator('.feedback-panel, .registered-media')).toHaveCount(0)
+    await expect(modal.getByTestId('task-assets-panel')).toHaveCount(0)
+    await modal.getByRole('button', { name: '人工通过', exact: true }).click()
+    await page.getByRole('button', { name: '确认通过', exact: true }).click()
+    await expect(modal.getByTestId('task-delivery')).toBeVisible()
+    await expect(modal.getByTestId('task-review-preview')).toHaveCount(0)
+    const download = page.waitForEvent('download')
+    await modal.getByRole('button', { name: '下载制作资料（JSON）', exact: true }).click()
+    expect((await download).suggestedFilename()).toBe(`${task.id}-deliverable.json`)
+    if (kind === 'video') {
+      const videoDownload = page.waitForEvent('download')
+      await modal.getByRole('button', { name: '下载 Mock 示例视频', exact: true }).click()
+      expect((await videoDownload).suggestedFilename()).toMatch(/\.mp4$/)
+    }
+    await modal.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.getByRole('button', { name: '下载', exact: true }).click()
+    await expect(modal.getByTestId('task-delivery')).toBeVisible()
+    await expect(modal.getByTestId('task-review-preview')).toHaveCount(0)
+    await page.goto(`/tasks/${task.id}?devMode=demo`)
+    await expect(page.locator('.feedback-panel')).toHaveCount(1)
+    await expect(page.getByTestId('task-assets-panel').getByTestId('task-delivery')).toBeVisible()
+    await expect(page.getByTestId('task-review-preview').getByTestId('task-delivery')).toHaveCount(0)
+  })
+}
+
+test('Mock review drawer and radar regression in Chrome', async ({ page }) => {
+  const { db, task } = videoTask()
+  task.status = 'QUEUED'; task.stageIndex = 0
+  let time = Date.parse(task.updatedAt)
+  for (let i = 0; i < 11; i++) advanceTask(db, task, time += db.settings.stageDuration)
+  expect(task.status).toBe('REVIEWING')
+  db.tasks = [task]
+  await page.addInitScript(value => {
+    if (!localStorage.getItem('acg-content-factory-db')) localStorage.setItem('acg-content-factory-db', value)
+  }, JSON.stringify(db))
+  await page.goto('/tasks?devMode=demo')
+  const quick = page.getByRole('button', { name: '人工审批', exact: true })
+  await expect(quick).toBeEnabled()
+  await quick.click()
+  await expect(page.getByRole('button', { name: '人工通过', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '驳回 / 要求修改', exact: true })).toBeEnabled()
+  await page.goto(`/tasks/${task.id}?devMode=demo`)
+  const video = page.getByLabel('Mock 示例视频', { exact: true })
+  await expect(video).toBeVisible()
+  expect((await video.boundingBox())!.y).toBeLessThan(720)
+  await expect(page.getByLabel('问题详情', { exact: true })).toHaveCount(0)
+  const approve = page.getByRole('button', { name: '人工通过', exact: true })
+  await expect(approve).toBeEnabled()
+  await expect(page.locator('.quality-radar').first()).toContainText('Mock')
+  await expect(page.locator('.quality-radar polygon[fill-opacity]').first()).toBeVisible()
+  await page.getByRole('tab', { name: '分镜与评分' }).click()
+  await expect(page.getByRole('img', { name: /分镜评分，维度/ })).toBeVisible()
+  await page.getByText('编辑脚本、角色与分镜', { exact: true }).click()
+  await page.locator('#script-editor').fill('未保存的修改')
+  await expect(approve).toBeDisabled()
+  await expect(page.locator('#approve-reason')).toContainText('未保存')
+  await page.reload()
+  await expect(approve).toBeEnabled()
+  await page.getByRole('button', { name: '驳回 / 要求修改', exact: true }).click()
+  await page.getByRole('button', { name: '驳回并保存反馈', exact: true }).click()
+  await expect(page.getByText('请填写问题详情', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(approve).toBeEnabled()
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('acg-content-factory-db')!).tasks[0].status)).toBe('REVIEWING')
+  await page.getByRole('button', { name: '驳回 / 要求修改', exact: true }).click()
+  await page.getByLabel('问题详情', { exact: true }).fill('镜头服装不一致')
+  await page.getByLabel('修改建议', { exact: true }).fill('统一服装并核对连续性')
+  await page.getByRole('button', { name: '驳回并保存反馈', exact: true }).click()
+  await expect(page.locator('#approve-reason')).toContainText('FAILED')
+  await expect(approve).toBeDisabled()
+  await page.reload()
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('acg-content-factory-db')!).feedback[0].detail)).toBe('镜头服装不一致')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByTestId('task-review-preview')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  await page.screenshot({ path: 'test-results/review-mobile.png', fullPage: true })
+  // A fresh compatible task can approve without any issue form.
+  await page.evaluate(value => localStorage.setItem('acg-content-factory-db', value), JSON.stringify(db))
+  await page.reload()
+  await expect(approve).toBeEnabled()
+  await page.getByRole('button', { name: '驳回 / 要求修改', exact: true }).click()
+  await expect(page.getByLabel('问题详情', { exact: true })).toBeVisible()
+  expect((await page.locator('.ant-drawer-content-wrapper').boundingBox())!.width).toBeLessThanOrEqual(390)
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  await approve.click()
+  await expect(page.getByTestId('task-delivery')).toBeVisible()
+  await page.reload()
+  await expect(page.getByTestId('task-delivery')).toBeVisible()
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('acg-content-factory-db')!).tasks[0].logs.some((l: { message: string }) => l.message === '人工操作：approve'))).toBe(true)
+})
+
 test('manual review: pipeline reaches review, preview precedes enabled controls, approve and reject persist', async ({ page }) => {
   const { db, task } = videoTask()
   task.status = 'QUEUED'
@@ -22,8 +196,8 @@ test('manual review: pipeline reaches review, preview precedes enabled controls,
   await expect(approve).toBeEnabled()
   await expect(page.getByTestId('task-delivery')).toHaveCount(0)
   expect(await page.evaluate(() => {
-    const preview = document.querySelector('#review-preview')!
-    return !!(preview.compareDocumentPosition(document.querySelector('[data-testid="manual-review"]')!) & Node.DOCUMENT_POSITION_FOLLOWING)
+    const preview = document.querySelector('[data-testid="video-review-preview"]')!
+    return !!(preview.compareDocumentPosition(document.querySelector('.feedback-panel')!) & Node.DOCUMENT_POSITION_FOLLOWING)
   })).toBe(true)
   await page.setViewportSize({ width: 320, height: 844 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
@@ -42,16 +216,23 @@ test('manual review: pipeline reaches review, preview precedes enabled controls,
   await expect(page.locator('#approve-reason')).toContainText('SUCCESS')
   await page.evaluate(value => localStorage.setItem('acg-content-factory-db', value), JSON.stringify(db))
   await page.reload()
-  await page.getByLabel('问题详情（必填）').fill('角色服装前后不一致')
-  await page.getByLabel('修改建议（必填）').fill('固定角色服装并检查镜头连续性')
-  await page.getByRole('button', { name: '驳回 / 要求修改并保存反馈', exact: true }).click()
+  await page.getByRole('button', { name: '驳回 / 要求修改', exact: true }).click()
+  await page.getByLabel('问题详情', { exact: true }).fill('角色服装前后不一致')
+  await page.getByLabel('修改建议', { exact: true }).fill('固定角色服装并检查镜头连续性')
+  await page.getByRole('button', { name: '驳回并保存反馈', exact: true }).click()
   await expect(page.locator('#approve-reason')).toContainText('FAILED')
   await expect(preview).toContainText('ACTUAL SAVED SCRIPT')
+  await page.getByRole('heading', { name: '生产流水线', exact: true }).click()
   await expect(page.getByRole('button', { name: '重试', exact: true })).toBeEnabled()
+  await page.getByText('运行日志与执行历史', { exact: true }).click()
   await expect(page.locator('#logs')).toContainText('人工操作：reject')
-  await expect(page.getByRole('region', { name: '人工审核反馈' })).toContainText('角色服装前后不一致')
+  await page.getByText('历史反馈与防错记录', { exact: true }).click()
+  await page.getByText('全部系列（通用） · 1 条', { exact: true }).click()
+  await expect(page.getByRole('region', { name: '最终人工审核' })).toContainText('角色服装前后不一致')
   await page.reload()
-  await expect(page.getByRole('region', { name: '人工审核反馈' })).toContainText('固定角色服装并检查镜头连续性')
+  await page.getByText('历史反馈与防错记录', { exact: true }).click()
+  await page.getByText('全部系列（通用） · 1 条', { exact: true }).click()
+  await expect(page.getByRole('region', { name: '最终人工审核' })).toContainText('固定角色服装并检查镜头连续性')
 })
 
 test('real review explains permission and uses the dedicated feedback form', async ({ page }) => {
@@ -73,8 +254,8 @@ test('real review explains permission and uses the dedicated feedback form', asy
   await expect(page.getByRole('button', { name: '人工通过', exact: true })).toBeDisabled()
   canUpdate = true
   await page.reload()
-  await expect(page.locator('#approve-reason')).toContainText('人工审核与历史防错')
-  await expect(page.getByRole('button', { name: '驳回 / 要求修改并保存反馈', exact: true })).toBeEnabled()
+  await expect(page.locator('#approve-reason')).toContainText('缺少可访问的实际视频/文本资产')
+  await expect(page.getByRole('button', { name: '驳回 / 要求修改', exact: true })).toBeEnabled()
   expect(mutations).toEqual([])
 })
 
@@ -87,7 +268,7 @@ test('hotspot creation → full saved article → editor return → changed revi
     localStorage.setItem('acg-content-factory-db', JSON.stringify(db))
   })
   await page.reload()
-  await page.goto('/hot-topics')
+  await page.goto('/hot-topics?view=hotspots')
   await page.getByRole('button', { name: '选择热点并创建文章' }).first().click()
   await page.getByRole('button', { name: '创建热点文章并进入编辑器' }).click()
   const body = `# Persisted title\n\n## Saved body\n\nA **bold statement** and *emphasis*.\n\n- First item\n- Second item\n\n> Saved quote\n\n| Column | Value |\n| --- | --- |\n| ${'wide-cell-'.repeat(50)} | Actual data |\n\n\`\`\`js\n${'longCode'.repeat(100)}\n\`\`\`\n\n[External](https://example.com) ![Tracking](https://tracker.invalid/pixel)\n\n${'Full persisted paragraph.\n\n'.repeat(100)}<img src=x onerror=alert(1)>\nEND OF ARTICLE`
@@ -103,6 +284,7 @@ test('hotspot creation → full saved article → editor return → changed revi
   await expect(page.getByText('文章已保存', { exact: true })).toBeVisible()
   await page.getByRole('link', { name: '关联任务详情' }).click()
   const preview = page.getByTestId('task-review-preview')
+  await page.getByRole('heading', { name: '生产流水线', exact: true }).click()
   if (await page.getByRole('button', { name: '继续', exact: true }).isEnabled())
     await page.getByRole('button', { name: '继续', exact: true }).click()
   await expect(page.locator('.overview .status-badge')).toHaveText('待审核', { timeout: 15000 })
@@ -235,11 +417,13 @@ test('task list opens inline review and delivery actions', async ({ page }) => {
   }))
   expect(videoScroll.documentScroll).toBe(false)
   expect(videoScroll.wrapScroll).toBe('hidden')
-  expect(videoScroll.bodyScroll).toBe(false)
+  expect(videoScroll.bodyScroll).toBe(true)
   await expect(modal.getByTestId('list-review-actions')).toHaveCount(0)
   await modal.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(modal).toBeHidden()
   await row.getByRole('button', { name: '人工审批' }).click()
-  await expect(page.getByRole('dialog').getByTestId('list-review-actions')).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('region', { name: '最终人工审核' })).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('button', { name: '人工通过', exact: true })).toBeEnabled()
   await page.getByRole('dialog').getByRole('button', { name: '人工通过', exact: true }).click()
   await expect(page.locator('.task-row')).toContainText('已完成')
   await expect(page.getByRole('dialog').getByTestId('task-delivery')).toBeVisible()
@@ -284,7 +468,7 @@ test('demo article review previews generated illustration, approves, copies and 
 
   await row.getByRole('button', { name: '人工审批', exact: true }).click()
   const reviewModal = page.getByRole('dialog')
-  await expect(reviewModal.getByTestId('list-review-actions')).toBeVisible()
+  await expect(reviewModal.getByRole('region', { name: '最终人工审核' })).toBeVisible()
   await reviewModal.getByRole('button', { name: '人工通过', exact: true }).click()
   await expect(row).toContainText('已完成')
   await expect(reviewModal.getByTestId('task-delivery')).toBeVisible()
@@ -323,13 +507,37 @@ test('demo manual review honestly has no playable MP4', async ({ page }) => {
   expect(videoShape.sourceRatio).toBeGreaterThan(0)
   expect(Math.abs(videoShape.sourceRatio - videoShape.boxRatio)).toBeLessThan(0.02)
   const pipeline = page.getByTestId('production-pipeline')
+  expect(await page.evaluate(() => {
+    const preview = document.querySelector('[data-testid="task-review-preview"]')!
+    const pipeline = document.querySelector('[data-testid="production-pipeline"]')!
+    const feedback = document.querySelector('.feedback-panel')!
+    return {
+      previewBeforePipeline: !!(preview.compareDocumentPosition(pipeline) & Node.DOCUMENT_POSITION_FOLLOWING),
+      pipelineBeforeReview: !!(pipeline.compareDocumentPosition(feedback) & Node.DOCUMENT_POSITION_FOLLOWING),
+    }
+  })).toEqual({ previewBeforePipeline: true, pipelineBeforeReview: true })
+  await page.getByRole('heading', { name: '生产流水线', exact: true }).click()
   await expect(pipeline.locator('.ant-progress')).toBeVisible()
   await expect(pipeline.getByRole('navigation', { name: '生产阶段' }).locator('button')).toHaveCount(
     task.stages.length,
   )
   await pipeline.locator('.stage-button').first().click()
   await expect(pipeline.locator('.stage-button').first()).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.locator('#stage-inspector h2')).toHaveText(task.stages[0]!.name)
+  await expect(page.locator('#stage-inspector h2')).toHaveText(`阶段执行详情 · ${task.stages[0]!.name}`)
+  const railLayout = await pipeline.locator('.stage-rail').evaluate((rail) => {
+    const style = getComputedStyle(rail)
+    const steps = Array.from(rail.querySelectorAll('.stage-step'))
+    return {
+      flexWrap: style.flexWrap,
+      overflowX: style.overflowX,
+      stepCount: steps.length,
+      arrowsInsideSteps: steps.every((step) => !!step.querySelector('.stage-arrow')),
+    }
+  })
+  expect(railLayout.flexWrap).toBe('wrap')
+  expect(railLayout.overflowX).not.toBe('auto')
+  expect(railLayout.stepCount).toBe(task.stages.length)
+  expect(railLayout.arrowsInsideSteps).toBe(true)
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 900 })
     const borders = await preview.evaluate((el) => {
@@ -498,8 +706,11 @@ test('real registered execution assets use same-origin bearer/blob; unavailable 
       recorder.onstop = async () => resolve(Array.from(new Uint8Array(await new Blob(chunks).arrayBuffer())))
     })
     recorder.start()
-    ctx.fillRect(0, 0, 32, 32)
-    await new Promise((resolve) => setTimeout(resolve, 250))
+    for (let frame = 0; frame < 10; frame++) {
+      ctx.fillStyle = frame % 2 ? '#336699' : '#ffffff'
+      ctx.fillRect(0, 0, 32, 32)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
     recorder.stop()
     stream.getTracks().forEach((track) => track.stop())
     return result
@@ -513,16 +724,25 @@ test('real registered execution assets use same-origin bearer/blob; unavailable 
     .poll(() => video.evaluate((el) => (el as HTMLVideoElement).readyState))
     .toBeGreaterThanOrEqual(1)
   await video.evaluate(async (el) => {
+    // The generated test clip is extremely short; loop it while checking playback.
+    ;(el as HTMLVideoElement).loop = true
     await (el as HTMLVideoElement).play()
   })
   await expect.poll(() => video.evaluate((el) => (el as HTMLVideoElement).currentTime)).toBeGreaterThan(0)
-  await expect(preview.locator('img')).toHaveAttribute('src', /^blob:/)
-  await expect(preview).toContainText('资产读取失败：HTTP 403')
-  await expect(preview.getByRole('heading', { name: 'Authorized notes' })).toBeVisible()
-  await expect(preview.locator('.authorized-asset strong')).toHaveText('Saved bold')
-  await expect(preview.locator('.authorized-asset table')).toContainText('1')
-  await expect(preview.locator('.authorized-asset pre')).toHaveText('# Literal text\n\n**Not formatting**')
-  await expect(preview).toContainText('资产为空或格式不支持内联预览')
+  const assets = page.getByTestId('task-assets-panel')
+  await expect(preview.locator('img, .registered-media, .feedback-panel')).toHaveCount(0)
+  await expect(preview).not.toContainText('Authorized notes')
+  await expect(assets.locator('img')).toHaveAttribute('src', /^blob:/)
+  await expect(assets).toContainText('资产读取失败：HTTP 403')
+  await expect(assets.getByRole('heading', { name: 'Authorized notes' })).toBeVisible()
+  await expect(assets.locator('.authorized-asset strong')).toHaveText('Saved bold')
+  await expect(assets.locator('.authorized-asset table')).toContainText('1')
+  await expect(assets.locator('.authorized-asset pre')).toHaveText('# Literal text\n\n**Not formatting**')
+  await expect(assets).toContainText('资产为空或格式不支持内联预览')
+  const download = page.waitForEvent('download')
+  await assets.locator('.asset-card').filter({ hasText: 'Literal notes.txt' })
+    .getByRole('link', { name: '下载授权资产', exact: true }).click()
+  expect((await download).suggestedFilename()).toBe('Literal notes.txt')
   await page.setViewportSize({ width: 390, height: 844 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   expect(requests.some((url) => url.includes('provider.invalid'))).toBe(false)

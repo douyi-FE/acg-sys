@@ -62,6 +62,10 @@ export class LlmController {
 @Controller('/api/tasks')
 export class TaskEventsController {
   constructor(@Inject(AiService) private readonly ai: AiService) {}
+  @Post('/:id/quality/evaluate') @RequirePermission('tasks.update')
+  evaluate(@Req() r: AuthenticatedRequest, @Param('id') id: string, @Body() b: unknown) { return this.ai.evaluateStage(user(r), id, b) }
+  @Post('/:id/quality/content') @RequirePermission('tasks.update')
+  content(@Req() r: AuthenticatedRequest, @Param('id') id: string, @Body() b: unknown) { return this.ai.saveQualityContent(user(r), id, b) }
   @Sse('/:id/events') @RequirePermission('executions.read') events(@Req() r: AuthenticatedRequest, @Param('id') id: string): Observable<MessageEvent> {
     return interval(500).pipe(switchMap(() => from(this.ai.taskEvents(user(r), id))), map(data => ({ data } as MessageEvent)))
   }

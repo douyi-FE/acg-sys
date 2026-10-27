@@ -41,11 +41,65 @@ export interface VideoRequest {
 }
 export interface Database { feedback?: ReviewFeedback[] }
 export type StageKey = 'SCRIPT' | 'CHARACTER' | 'STORYBOARD' | 'PROMPT' | 'IMAGE' | 'VIDEO' | 'AUDIO' | 'SUBTITLE' | 'COMPOSE' | 'QA' | 'PUBLISH'
-export interface QualityResult { score: number; passed: boolean; threshold: number; criteria: { name: string; score: number; passed: boolean; reason: string }[]; suggestions: string[] }
+export interface QualityResult { score: number; passed: boolean; threshold: number; source?: 'Mock' | 'AI'; evaluatedAt?: string; criteria: { name: string; score: number; passed: boolean; reason: string }[]; suggestions: string[] }
+export interface QualityResult { aggregation?: 'arithmetic-mean'; reviews?: (QualityResult & { modelId: string })[] }
 export interface TaskLog { id: string; time: string; level: 'info' | 'error' | 'warn'; message: string }
-export interface PipelineStage { key: string; name: string; status: 'pending' | 'running' | 'success' | 'failed'; duration: number; input: string; output: string; prompt: string; model: string; workflow: string; seed: number; score?: number; error?: string }
+export interface PipelineStage { key: string; name: string; status: 'pending' | 'running' | 'success' | 'failed'; duration: number; input: string; output: string; prompt: string; model: string; workflow: string; seed: number; score?: number; quality?: QualityResult; error?: string }
 export interface Character { id: string; name: string; age: number; gender: string; identity: string; appearance: string; outfit: string; expression: string; pose: string }
-export interface VideoShot { id: string; start: number; end: number; description: string; character: string; camera: string; action: string; emotion: string; sound: string; firstPrompt: string; lastPrompt: string; bridge: string; continuity: string }
+export interface VideoShot {
+  id: string
+  start: number
+  end: number
+  description: string
+  character: string
+  camera: string
+  action: string
+  emotion: string
+  sound: string
+  firstPrompt: string
+  lastPrompt: string
+  bridge: string
+  continuity: string
+  /** 分镜增强字段均可选，保证旧任务和旧接口数据可继续读取。 */
+  cameraMovement?: string
+  cameraDirection?: string
+  cameraSpeed?: string
+  shotSize?: string
+  cameraAngle?: string
+  lens?: string
+  composition?: string
+  transition?: string
+  dialogue?: string
+  voiceover?: string
+  music?: string
+  soundEffect?: string
+  screenText?: string
+  negativePrompt?: string
+  safeArea?: string
+}
+export const VIDEO_SHOT_DEFAULTS: Required<Pick<VideoShot,
+  'cameraMovement' | 'cameraDirection' | 'cameraSpeed' | 'shotSize' | 'cameraAngle' |
+  'lens' | 'composition' | 'transition' | 'dialogue' | 'voiceover' | 'music' |
+  'soundEffect' | 'screenText' | 'negativePrompt' | 'safeArea'>> = {
+  cameraMovement: '固定',
+  cameraDirection: '无',
+  cameraSpeed: '中速',
+  shotSize: '中景',
+  cameraAngle: '平视',
+  lens: '标准镜头，写实质感',
+  composition: '主体居中，前景与背景层次清晰',
+  transition: '直切',
+  dialogue: '',
+  voiceover: '',
+  music: '',
+  soundEffect: '',
+  screenText: '',
+  negativePrompt: '',
+  safeArea: '主体与文字避开上下安全区，适配 9:16 竖屏',
+}
+export function withVideoShotDefaults(shot: VideoShot): VideoShot {
+  return { ...VIDEO_SHOT_DEFAULTS, ...shot }
+}
 export interface Storyboard { taskId: string; shots: VideoShot[] }
 export interface VideoRequest { title: string; theme: string; type: string; ratio: string; duration: number; platform: string; style: string; characters: string; modelId: string; workflowId: string; scenario: 'normal' | 'quality' | 'system' | 'timeout' }
 export interface VideoTask { id: string; title: string; kind: 'video' | 'article'; status: TaskStatus; progress: number; stageIndex: number; stages: PipelineStage[]; createdAt: string; updatedAt: string; elapsed: number; estimated: number; modelId: string; workflowId: string; cover: string; request: VideoRequest; script: string; previousScript: string; characters: Character[]; shots: VideoShot[]; quality: QualityResult | null; logs: TaskLog[]; retries: number; errorType?: 'quality' | 'system' | 'timeout'; error?: string; approved: boolean }

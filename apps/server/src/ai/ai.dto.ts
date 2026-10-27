@@ -34,6 +34,8 @@ export class GenerateDto {
   @IsString() @IsNotEmpty() @MaxLength(191) modelId!: string
   @IsString() @IsNotEmpty() @MaxLength(100_000) prompt!: string
   @IsOptional() @IsIn(['ordinary', 'json']) mode?: 'ordinary' | 'json'
+  @IsOptional() @IsIn(['article', 'script', 'storyboard', 'prompt']) purpose?: string
+  @IsOptional() @IsString() @MaxLength(60_000) story?: string
 }
 
 export interface AiMessageEvent {

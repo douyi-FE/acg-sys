@@ -2,6 +2,49 @@
 
 面向 AI 短视频与热点文章的内容生产工作空间。采用 Vue 3、TypeScript、Vite、Ant Design Vue、Vue Router 和 Pinia。
 
+## 环境准备清单
+
+| 软件    | 准备内容                                                      |
+| ------- | ------------------------------------------------------------- |
+| Node.js | `20.19.x` 或 `>=22.12`                                        |
+| pnpm    | `10.15.0`                                                     |
+| MySQL   | `8.4`，已在本机运行                                           |
+| Ollama  | 已在本机运行，并安装所需模型                                  |
+| ComfyUI | 已在本机运行，并准备好可运行的 API 格式工作流及所需模型、节点 |
+
+## 服务配置说明
+
+以下按后端与已有 MySQL、Ollama、ComfyUI 均在本机运行填写。先将项目根目录的 `.env.example` 复制为 `.env`，再填写下表中的必需配置；密码和密钥占位值需替换为自己的值。
+
+| 服务                | 配置示例                                             | 用户名(如需要) | 密码或密钥(如需要)                             | 填写位置与.env字段                                                |
+| ------------------- | ---------------------------------------------------- | -------------- | ---------------------------------------------- | ----------------------------------------------------------------- |
+| MySQL               | `127.0.0.1:3306`，数据库 `content_factory`           | `factory`      | `YOUR_DB_PASSWORD`                             | 根目录 `.env`：`DATABASE_URL`，填写完整连接串                     |
+| Ollama              | 类型 `OLLAMA`；`baseUrl` 为 `http://127.0.0.1:11434` | 无             | 留空                                           | 真实模式页面「AI 服务配置」：填写类型和 `baseUrl` 根地址          |
+| ComfyUI             | 类型 `COMFYUI`；`baseUrl` 为 `http://127.0.0.1:8188` | 无             | 留空                                           | 真实模式页面「AI 服务配置」：填写类型和 `baseUrl` 根地址          |
+| 管理员账号（必需）  | 首次初始化时使用，密码须为 12–128 字符               | `admin`        | `REPLACE_WITH_12_TO_128_CHAR_PASSWORD`         | 根目录 `.env`：`INITIAL_ADMIN_USERNAME`、`INITIAL_ADMIN_PASSWORD` |
+| JWT 密钥（必需）    | 至少 32 字符的随机密钥                               | 无             | `REPLACE_WITH_RANDOM_SECRET_AT_LEAST_32_CHARS` | 根目录 `.env`：`JWT_ACCESS_SECRET`                                |
+| AI 加密密钥（必需） | 64 位十六进制字符串                                  | 无             | `REPLACE_WITH_64_HEX_CHARACTERS`               | 根目录 `.env`：`AI_SECRET_KEY`                                    |
+| AI 允许列表（必需） | `127.0.0.1:8188,127.0.0.1:11434`                     | 无             | 无                                             | 根目录 `.env`：`ALLOWED_AI_HOSTS`                                 |
+
+```dotenv
+DATABASE_URL=mysql://factory:YOUR_DB_PASSWORD@127.0.0.1:3306/content_factory
+INITIAL_ADMIN_USERNAME=admin
+INITIAL_ADMIN_PASSWORD=REPLACE_WITH_12_TO_128_CHAR_PASSWORD
+JWT_ACCESS_SECRET=REPLACE_WITH_RANDOM_SECRET_AT_LEAST_32_CHARS
+AI_SECRET_KEY=REPLACE_WITH_64_HEX_CHARACTERS
+ALLOWED_AI_HOSTS=127.0.0.1:8188,127.0.0.1:11434
+```
+
+MySQL 使用 `mysql://` 协议，不是 HTTP 地址；请确保数据库和账号已存在，连接串中的密码与 MySQL 实际密码一致，密码中的 URL 特殊字符需百分号编码。
+
+以下命令执行两次，将两个不同结果分别填入 `JWT_ACCESS_SECRET` 和 `AI_SECRET_KEY`：
+
+```sh
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+Ollama、ComfyUI 需在页面创建服务，`.env` 不会自动注册；`LLM_DEFAULT_HOST` / `LLM_DEFAULT_PORT`、`COMFYUI_DEFAULT_HOST` / `COMFYUI_DEFAULT_PORT` 仅用于探测，无需为连接服务填写。
+
 ## 启动
 
 推荐 Node.js 20.19+ 或 22.12+，pnpm 10。
@@ -90,10 +133,9 @@ cp .env.example .env
 # 仅在本机环境或交互式进程中填写 INITIAL_ADMIN_PASSWORD、JWT_ACCESS_SECRET、AI_SECRET_KEY、
 # DATABASE_URL 及 MySQL 密码；不要提交 .env。
 pnpm install
-npm run server:db:generate
-npm run server:db:migrate
-npm run server:seed-admin
-npm run dev
+# 以下初始化命令用于新建开发库；已有库先按部署手册确认迁移基线并备份。
+npm run server:db:init
+npm run dev:real
 ```
 
 开发真实模式下，即使 MySQL、ComfyUI、LLM 离线，后端仍启动并让页面显示离线错误；不会回退、不跳过真实认证。数据库离线不再阻止 Nest 进程启动，便于生产页面显示安全的 503；`NODE_ENV=production` 仍绝不启用 Mock 或认证绕过。生产环境仍应监控并修复数据库，而不是把 503 当成功。

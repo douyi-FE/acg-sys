@@ -4,6 +4,15 @@ let token = ''
 let epoch = 0
 let refreshing: Promise<void> | undefined
 let signedOut = false
+export function aiErrorMessage(code: string, fallback: string): string {
+  const messages: Record<string, string> = {
+    QUALITY_BUSY: '当前服务进程正在评审其他内容，本次请求未执行，请稍后手动重试。',
+    OLLAMA_CAPABILITIES_UNCONFIRMED_UPGRADE_REQUIRED: '无法确认 Ollama 模型能力：/api/show 未返回有效 capabilities，可能为旧版本。请升级 Ollama 并检查该接口返回 completion 后重试；发现模型不代表支持文字生成。',
+    TEXT_COMPLETION_CAPABILITY_REQUIRED: '该模型未声明 completion 文字能力，不能用于文字生成或评审；请选择支持 completion 的模型，embedding 模型不可替代。',
+    STORYBOARD_STORY_REQUIRED: '请提供待改编故事正文（1–60000 字），再生成分镜文本。',
+  }
+  return messages[code] ?? fallback
+}
 export const clearToken = () => { token = ''; epoch++ }
 export const setToken = (value?: string) => { signedOut = false; token = value ?? ''; epoch++ }
 export const endSession = () => { signedOut = true; clearToken() }
@@ -11,7 +20,8 @@ export const endSession = () => { signedOut = true; clearToken() }
 export async function unwrap<T>(response: Response): Promise<T> {
   const payload = await response.json().catch(() => null)
   if (!response.ok) {
-    const error = new Error(payload?.error?.message ?? payload?.message ?? `HTTP ${response.status}`)
+    const message = payload?.error?.message ?? payload?.message ?? `HTTP ${response.status}`
+    const error = new Error(aiErrorMessage(payload?.error?.code ?? payload?.code ?? message, message))
     Object.assign(error, { status: response.status, code: payload?.error?.code })
     throw error
   }

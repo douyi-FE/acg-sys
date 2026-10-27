@@ -1,14 +1,20 @@
 import { createSSRApp } from 'vue'
+import { readFileSync } from 'node:fs'
 import { renderToString } from 'vue/server-renderer'
 import { createPinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import TaskReviewPreview from '../../src/components/TaskReviewPreview.vue'
+import TaskAssetsPanel from '../../src/components/TaskAssetsPanel.vue'
+import RealStageEvaluation from '../../src/components/RealStageEvaluation.vue'
+import { createTask } from '../../src/services/seed'
 import SeriesPage from '../../src/pages/series/SeriesPage.vue'
 import { useAuthStore } from '../../src/stores/auth'
 import type { ReviewFeedback } from '../../src/types'
 import { useFactoryStore } from '../../src/stores/factory'
 import { createMockApi } from '../../src/services/mock'
-import { assetBlob, clearToken, setToken } from '../../src/api/session'
+import { aiErrorMessage, assetBlob, clearToken, setToken, unwrap } from '../../src/api/session'
+
+const previewSource = readFileSync(new URL('../../src/components/TaskReviewPreview.vue', import.meta.url), 'utf8')
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -16,6 +22,98 @@ afterEach(() => {
 })
 
 describe('saved review material', () => {
+  it('keeps the preview component focused on saved video/article content', () => {
+    expect(previewSource).not.toContain('ReviewFeedbackPanel')
+    expect(previewSource).not.toContain('QualityRadar')
+    expect(previewSource).not.toContain('故事脚本与评分')
+    expect(previewSource).not.toContain('执行输出')
+    expect(previewSource).not.toContain('showReview')
+    for (const forbidden of ['registered-media', 'asset-card', 'execution-material', 'task-delivery', 'downloadPackage', '执行产物'])
+      expect(previewSource).not.toContain(forbidden)
+    expect(previewSource).not.toContain("'delivery'")
+  })
+
+  it.each(['video', 'article'] as const)('separates %s preview from registered assets and gated delivery', async kind => {
+    const pinia = createPinia()
+    const store = useFactoryStore(pinia)
+    const task = createTask({ title: '独立模块', theme: '正文', type: '短剧', ratio: '1:1', duration: 30, platform: '本地', style: '写实', characters: '', modelId: '', workflowId: '', scenario: 'normal' })
+    task.kind = kind
+    task.approved = true
+    task.status = 'SUCCESS'
+    store.db.articles = [{
+      id: 'article-test', taskId: task.id, topicId: '', title: '已保存标题', body: '已保存正文',
+      outline: '', platform: '本地', status: 'approved', safety: [], updatedAt: '',
+    }]
+    const asset = {
+      id: 'asset-direct', taskId: task.id, name: '资产材料.txt', type: '文章' as const,
+      content: '独立执行产物内容', url: '', cover: '', tags: [], model: '', createdAt: '',
+    }
+    store.db.executions = [{
+      id: 'execution-test', taskId: task.id, pipelineId: '', stageId: '', provider: 'ComfyUI',
+      workflowId: '', workflowVersion: '', status: 'SUCCESS', attempt: 1, traceId: '',
+      startedAt: '', input: '', output: '执行历史输出', logs: [],
+    }]
+    store.db.assets = [
+      asset,
+      { ...asset, id: 'asset-linked', taskId: '', executionId: 'execution-test', name: '执行关联材料.txt' },
+      { ...asset, id: 'asset-other', taskId: 'other-task', executionId: 'execution-test', name: '其他任务材料.txt' },
+    ]
+    async function render(component: typeof TaskReviewPreview | typeof TaskAssetsPanel, props = {}) {
+      const app = createSSRApp(component, { task, ...props }).use(pinia)
+      app.component('RouterLink', { template: '<span><slot /></span>' })
+      app.component('AButton', { template: '<button><slot /></button>' })
+      return renderToString(app)
+    }
+    try {
+      for (const displayMode of ['full', 'core']) {
+        const html = await render(TaskReviewPreview, { displayMode })
+        expect(html).toContain(kind === 'article' ? '已保存正文' : 'video-review-preview')
+        for (const forbidden of ['task-assets-panel', 'registered-media', '执行历史输出', '独立执行产物内容', 'feedback-panel', '人工通过', 'task-delivery'])
+          expect(html).not.toContain(forbidden)
+      }
+      const html = await render(TaskAssetsPanel)
+      expect(html).toContain('task-delivery')
+      expect(html).toContain('资产材料.txt')
+      expect(html).toContain('执行关联材料.txt')
+      expect(html).not.toContain('其他任务材料.txt')
+      expect(html).toContain('独立执行产物内容')
+      expect(html).not.toContain('feedback-panel')
+      expect(html).toContain(kind === 'article' ? '下载 Markdown' : '下载 Mock 示例视频')
+      expect(await render(TaskAssetsPanel, { dirty: true })).not.toContain('data-testid="task-delivery"')
+      const deliveryOnly = await render(TaskAssetsPanel, { deliveryOnly: true })
+      expect(deliveryOnly).toContain('task-delivery')
+      expect(deliveryOnly).not.toContain('registered-media')
+      task.approved = false
+      expect(await render(TaskAssetsPanel)).not.toContain('data-testid="task-delivery"')
+      task.approved = true
+      task.status = 'REVIEWING'
+      expect(await render(TaskAssetsPanel)).not.toContain('data-testid="task-delivery"')
+    } finally { store.dispose() }
+  })
+
+  it('评审缺执行权限仍可保存材料，并解释禁用原因', async () => {
+    const pinia = createPinia()
+    const auth = useAuthStore(pinia)
+    vi.spyOn(auth, 'can').mockImplementation(permission => permission === 'tasks.update')
+    const task = createTask({ title: '故事', theme: '回家', type: '短剧', ratio: '1:1', duration: 30, platform: '本地', style: '写实', characters: '', modelId: '', workflowId: '', scenario: 'normal' })
+    task.script = '已保存故事'
+    const app = createSSRApp(RealStageEvaluation, { task }).use(pinia)
+    for (const name of ['ASpace', 'AForm', 'AFormItem', 'ATextarea', 'ASelect'])
+      app.component(name, { template: '<div><slot /></div>' })
+    app.component('AAlert', { props: ['message'], template: '<p>{{ message }}</p>' })
+    app.component('AButton', { props: ['disabled'], template: '<button :disabled="disabled"><slot /></button>' })
+    try {
+      const html = (await renderToString(app)).replace(/<!--[\s\S]*?-->/g, '')
+      expect(html).toContain('缺少 executions.create')
+      expect(html).toContain('<button>保存评估材料并使旧评分失效</button>')
+      expect(html).toMatch(/<button disabled[^>]*>评估已保存内容<\/button>/)
+    } finally { useFactoryStore(pinia).dispose() }
+  })
+  it('能力未知和 busy 返回可操作的中文错误，保留错误码', async () => {
+    expect(aiErrorMessage('OLLAMA_CAPABILITIES_UNCONFIRMED_UPGRADE_REQUIRED', '')).toContain('请升级 Ollama')
+    await expect(unwrap(new Response(JSON.stringify({ error: { code: 'QUALITY_BUSY', message: 'QUALITY_BUSY' } }), { status: 409 })))
+      .rejects.toMatchObject({ code: 'QUALITY_BUSY', message: '当前服务进程正在评审其他内容，本次请求未执行，请稍后手动重试。' })
+  })
   it.each([true, false])('renders series/kind summaries and permission-gated controls (editable=%s)', async editable => {
     const pinia = createPinia()
     const store = useFactoryStore(pinia)
@@ -34,20 +132,34 @@ describe('saved review material', () => {
     app.use(pinia)
     for (const name of ['ACard', 'ASpace', 'ATag', 'AButton', 'ATextarea', 'AInput', 'AEmpty', 'AAlert'])
       app.component(name, { template: '<div><slot /></div>' })
+    app.component('APopconfirm', {
+      props: ['title', 'description'],
+      template: '<div class="confirm-boundary" :data-title="title" :data-description="description"><slot /></div>',
+    })
     app.component('AModal', { template: '<div />' })
+    app.component('ATable', {
+      props: ['dataSource', 'columns'],
+      template: '<div v-for="record in dataSource" :key="record.key"><div v-for="column in columns" :key="column.dataIndex"><slot name="bodyCell" :record="record" :column="column" /></div><slot name="expandedRowRender" :record="record" /></div>',
+    })
     app.component('RouterLink', { props: ['to'], template: '<a :href="to"><slot /></a>' })
     try {
       const html = await renderToString(app)
       expect(html).toContain('系列问题汇总')
-      expect(html).toContain('视频 · 1 项汇总 / 2 条问题 / 2 条待解决')
-      expect(html).toContain('图文 · 1 项汇总 / 1 条问题 / 0 条待解决')
-      expect(html).toContain('累计应用 5 次')
+      expect(html).toContain('视频')
+      expect(html).toContain('图文')
+      expect(html).toContain('已应用 2 次')
+      expect(html).toContain('已应用 3 次')
       expect(html).toContain('/tasks/source%2Fone')
       expect(html).toContain('文章独立摘要')
       expect(html).toContain('通用摘要')
       expect(html.includes('保存摘要')).toBe(editable)
       expect(html.includes('标记已解决')).toBe(editable)
       expect(html.includes('重新启用')).toBe(editable)
+      if (editable) {
+        expect(html).toContain('确认归档这条反馈？')
+        expect(html).toContain('确认重新启用这条反馈？')
+        expect(html).toContain('确认将这条反馈标记为已解决？')
+      }
     } finally { store.dispose() }
   })
   it('uses the full persisted linked article, escapes HTML, and invalidates changed reviews', async () => {

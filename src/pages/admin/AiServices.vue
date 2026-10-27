@@ -16,7 +16,10 @@ const busy = ref(false)
 const open = ref(false)
 const id = ref('')
 const form = ref({ name: '', kind: 'OPENAI', baseUrl: '', enabled: true, secret: '' })
-async function load() { services.value = await serverRequest<Service[]>('/llm/services') }
+async function load() {
+  const [llm, comfy] = await Promise.all([serverRequest<Service[]>('/llm/services'), serverRequest<Service[]>('/comfyui/instances')])
+  services.value = [...llm, ...comfy]
+}
 async function perform(operation: () => Promise<void>) {
   busy.value = true; error.value = ''; result.value = ''
   try { await operation() } catch (cause) { error.value = cause instanceof Error ? cause.message : '操作失败' }
@@ -49,6 +52,7 @@ onMounted(() => perform(load))
   <div class="page-stack">
     <PageHeader title="AI 服务配置" :description="isMockMode ? 'Mock 服务示例；不探测真实服务，刷新重置。请勿输入真实密钥。' : '所有探测、模型发现与调用均由后端完成；密钥不保存到浏览器。'" />
     <a-alert v-if="error" type="error" :message="error" />
+    <a-alert type="info" message="Ollama 地址填服务根地址（不追加 /api）：探活/发现用 /api/tags，文字用 /api/chat；模型需支持 completion（/api/show 验证）。OpenAI 兼容地址通常包含 /v1。ComfyUI 填根地址，探活 /system_stats、发现节点 /object_info，视频需导入 API 工作流及映射。图片生成与视觉评审不能由普通文字模型替代。" />
     <div><a-button :loading="busy" @click="perform(load)">刷新</a-button><a-button v-if="auth.can('providers.create')" @click="edit()">新增服务</a-button></div>
     <div class="service-cards">
       <article v-for="row in services" :key="row.id" class="panel">
@@ -56,8 +60,8 @@ onMounted(() => perform(load))
         <pre>{{ row.health ? JSON.stringify(row.health, null, 2) : '尚未探测' }}</pre>
         <div class="actions">
           <a-button v-if="auth.can('providers.update')" @click="edit(row)">编辑</a-button>
-          <a-button :disabled="busy" @click="action(row)">后端连接测试</a-button>
-          <a-button v-if="row.kind !== 'COMFYUI' && auth.can('models.create')" :disabled="busy" @click="action(row, true)">同步模型</a-button>
+          <a-button v-if="auth.can('providers.update')" :disabled="busy" @click="action(row)">后端连接测试</a-button>
+          <a-button v-if="auth.can('models.create') && auth.can('providers.update')" :disabled="busy" @click="action(row, true)">同步模型</a-button>
         </div>
       </article>
     </div>

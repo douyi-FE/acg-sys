@@ -1,7 +1,7 @@
 import type { Asset, Database, TaskAction, VideoTask } from '../types'
 import { createStages, now, uid } from './seed'
 import { assertEnabled } from './validation'
-import { qualityGate } from '../orchestrator/quality'
+import { mandatoryQuality, qualityGate } from '../orchestrator/quality'
 
 export function log(task: VideoTask, message: string, level: 'info' | 'warn' | 'error' = 'info'): void {
   task.logs.push({ id: uid('log'), time: now(), level, message })
@@ -93,14 +93,19 @@ function render(task: VideoTask, key: string): void {
         pose: '站立',
       },
     ]
-  if (key === 'STORYBOARD')
+  if (key === 'STORYBOARD') {
+    const shotDesigns = [
+      { shotSize: '远景', cameraMovement: '建立镜头推入', cameraDirection: '由远及近，向主体推进', cameraSpeed: '慢速', cameraAngle: '平视略高', composition: '环境占比大，主体位于三分线交点', transition: '淡入' },
+      { shotSize: '中景', cameraMovement: '跟拍 / 横移', cameraDirection: '从左向右跟随主体', cameraSpeed: '中速', cameraAngle: '平视', composition: '主体沿三分线运动，保留行进空间', transition: '动作匹配切' },
+      { shotSize: '近景', cameraMovement: '拉远并环绕', cameraDirection: '先环绕主体半周后向后拉远', cameraSpeed: '慢速', cameraAngle: '略低机位', composition: '主体置于中央，竖屏上下留安全空间', transition: '叠化' },
+    ] as const
     task.shots = [0, 1, 2].map((i) => ({
       id: `${task.id}-shot-${i}`,
       start: (i * r.duration) / 3,
       end: ((i + 1) * r.duration) / 3,
-      description: `${['开场', '发展', '结尾'][i]}：${r.theme}`,
+      description: `${['开场', '发展', '结尾'][i]}（Mock 基于已保存故事）：${task.script.split('\n').filter(Boolean).slice(-3)[i] ?? task.script}`,
       character: r.characters || '叙述者',
-      camera: '固定中景',
+      camera: `${shotDesigns[i].shotSize}，${shotDesigns[i].cameraAngle}`,
       action: '自然对话',
       emotion: '克制',
       sound: '环境音（未生成）',
@@ -108,13 +113,45 @@ function render(task: VideoTask, key: string): void {
       lastPrompt: `${r.theme}，${r.style}，结束帧`,
       bridge: '保持角色位置连续',
       continuity: '统一服装与灯光',
+      ...shotDesigns[i],
+      lens: i === 2 ? '85mm，浅景深电影感' : '35mm，写实电影感',
+      safeArea: '主体与字幕避开上下 10% 安全区，适配 9:16 竖屏',
+      dialogue: i === 1 ? '我还可以重新开始。' : '',
+      voiceover: i === 0 ? '每一次离开，也可能是新的开始。' : '',
+      music: '克制钢琴，逐镜增强',
+      soundEffect: i === 1 ? '脚步声与城市环境声' : '轻微环境底噪',
+      screenText: i === 2 ? '重新出发' : '',
+      negativePrompt: '画面抖动、肢体畸形、字幕越界、角色服装不连续',
     }))
+  }
 }
 
 const TIMEOUT_WAIT = 'TIMEOUT_WAIT_USED'
 export const qualityKey = (task: VideoTask): string => (task.kind === 'article' ? 'ARTICLE_REVIEW' : 'QA')
 
 export const REVIEW_UNAVAILABLE = '真实模式人工审核不可用：后端尚未提供任务审核接口；不会模拟通过或驳回。'
+
+/** Explicit legacy Mock repair: never runs during loading or changes review status. */
+export function evaluateMockReview(db: Database, task: VideoTask, expected: string, time: number): void {
+  if (task.updatedAt !== expected) throw new Error('任务已变化，请刷新后重新评估')
+  const reason = reviewActionReason(db, task, 'reject')
+  if (reason) throw new Error(reason)
+  if (task.kind !== 'video' || db.models.find(model => model.id === task.modelId)?.provider !== 'Mock')
+    throw new Error('仅允许重新评估 Mock 任务')
+  if (!task.script.trim() || !task.characters.length || !task.shots.length)
+    throw new Error('缺少已保存脚本、角色或分镜，请先补齐材料')
+  for (const key of ['SCRIPT', 'STORYBOARD']) {
+    const stage = task.stages.find(item => item.key === key)
+    if (!stage) throw new Error(`缺少 ${key} 阶段`)
+    // Existing failed results are not overwritten by a compatibility repair.
+    if (!stage.quality) {
+      stage.quality = qualityGate.evaluate(db, key, stage.score ?? 96, task.kind)
+      stage.score = stage.quality.score
+    }
+  }
+  task.updatedAt = new Date(time).toISOString()
+  log(task, '用户主动补评旧 Mock 文字材料：示例分数，未调用真实 AI；未改变人工审核状态')
+}
 
 /** Shared UI / transaction guard. Demo reviews saved production material, not fake media. */
 export function reviewActionReason(
@@ -142,10 +179,6 @@ export function reviewActionReason(
     return '审核内容为空：请先生成并保存文章正文或脚本。'
   if (task.kind === 'video' && (!task.characters.length || !task.shots.length))
     return '审核材料不完整：缺少已保存角色或分镜。'
-  if (!task.quality?.passed) return '质量门限未通过或评分缺失，请重新质检；不能人工跳过。'
-  const quality = qualityGate.evaluate(db, qualityKey(task), task.quality.score, task.kind)
-  if (!quality.passed)
-    return `质量门限未通过：${quality.score} 分，当前阶段门限 ${quality.threshold} 分。`
   if (task.kind === 'article' && (!article?.safety.length || article.safety.some((s) => s.status !== '通过')))
     return '文章安全检查仍有待核实或风险项，或缺少核验记录；请打开文章与事实核验。'
   return undefined
@@ -153,7 +186,7 @@ export function reviewActionReason(
 
 /** 内容改动必须重新评估，但不会回到视频固定索引。 */
 export function invalidateReview(task: VideoTask, time: number): void {
-  const index = task.stages.findIndex((s) => s.key === qualityKey(task))
+  const index = task.stages.findIndex((s) => s.key === (task.kind === 'video' ? 'SCRIPT' : qualityKey(task)))
   if (index < 0) throw new Error('缺少质量阶段')
   task.quality = null
   task.approved = false
@@ -202,7 +235,13 @@ export function mockStageOutput(db: Database, task: VideoTask, key: string): str
       return JSON.stringify(task.shots, null, 2)
     case 'PROMPT':
       return JSON.stringify(
-        task.shots.map((s) => ({ first: s.firstPrompt, last: s.lastPrompt, bridge: s.bridge })),
+        task.shots.map((s) => ({
+          id: s.id, first: s.firstPrompt, last: s.lastPrompt, bridge: s.bridge,
+          cameraMovement: s.cameraMovement, cameraDirection: s.cameraDirection, cameraSpeed: s.cameraSpeed,
+          shotSize: s.shotSize, cameraAngle: s.cameraAngle, lens: s.lens, composition: s.composition,
+          transition: s.transition, dialogue: s.dialogue, voiceover: s.voiceover, music: s.music,
+          soundEffect: s.soundEffect, screenText: s.screenText, negativePrompt: s.negativePrompt, safeArea: s.safeArea,
+        })),
         null,
         2,
       )
@@ -221,7 +260,7 @@ function moveNext(task: VideoTask, time: number, duration: number): void {
   if (!next) throw new Error('阶段越界')
   if (task.stageIndex === task.stages.length - 1) {
     transition(task, 'REVIEWING', time)
-    log(task, '达到质量门限，等待最终人工审核；尚未发布')
+    log(task, '等待最终人工审核；视频不进行 AI 评分，Mock 仅审核文字材料，尚未发布')
   } else {
     next.status = 'running'
     task.updatedAt = new Date(time).toISOString()
@@ -262,6 +301,16 @@ export function advanceTask(db: Database, task: VideoTask, time: number, execute
   }
   const stage = task.stages[task.stageIndex]
   if (!stage) throw new Error('阶段不存在')
+  if (task.kind === 'video' && ['STORYBOARD', 'VIDEO'].includes(stage.key)) {
+    const required = stage.key === 'VIDEO' ? ['SCRIPT', 'STORYBOARD'] : ['SCRIPT']
+    for (const key of required) {
+      const quality = task.stages.find(s => s.key === key)?.quality
+      if (!quality?.passed || !qualityGate.evaluate(db, key, quality.score, task.kind).passed) {
+        fail(task, 'quality', `${key} 综合分缺失、失效或未达到当前配置阈值，禁止进入 ${stage.key}`, time)
+        return true
+      }
+    }
+  }
   if (!execute && db.models.find((m) => m.id === task.modelId)?.provider !== 'Mock')
     throw new Error('真实 Provider 必须通过 Orchestrator 与 Engine 执行')
   stage.duration = duration / 1000
@@ -272,19 +321,30 @@ export function advanceTask(db: Database, task: VideoTask, time: number, execute
       ? (task.stages[task.stageIndex - 1]?.output ?? '')
       : JSON.stringify(task.request, null, 2)
   stage.prompt = task.repairPrompt ?? JSON.stringify(task.request, null, 2)
+  if (stage.key === 'STORYBOARD') stage.input = task.script
+  if (stage.key === 'VIDEO') stage.input = JSON.stringify(task.shots)
   stage.output = execute ? execute() : mockStageOutput(db, task, stage.key)
   stage.status = 'success'
+  if (task.kind === 'video' && stage.key === 'QA') {
+    task.quality = null
+    delete stage.score
+    delete stage.quality
+    stage.output = '技术检查边界：Mock 未生成视频，无法检查播放、编码或音画同步；最终由人工审核文字材料，不提供成片 AI 分数。'
+    moveNext(task, time, duration)
+    return true
+  }
   if (
-    stage.key === qualityKey(task) ||
+    mandatoryQuality(stage.key) || stage.key === qualityKey(task) ||
     db.qualityConfigs?.some((c) => c.stageId === stage.key && c.enabled !== false)
   ) {
     const score =
-      task.request.scenario === 'quality' ? Math.min(95, 65 + (task.qualityRepairs?.length ?? 0) * 10) : 96
+      task.request.scenario === 'quality' && stage.key === (task.kind === 'video' ? 'SCRIPT' : qualityKey(task))
+        ? Math.min(95, 65 + (task.qualityRepairs?.length ?? 0) * 10) : 96
     const result = qualityGate.evaluate(db, stage.key, score, task.kind)
+    stage.quality = result
     if (stage.key === qualityKey(task)) task.quality = result
     const { threshold, passed } = result
     stage.score = score
-    stage.output = JSON.stringify(result, null, 2)
     if (!passed) {
       fail(task, 'quality', `质量 ${score} 低于门限 ${threshold}`, time)
       // maxIterations 包含首次执行，自动重试同时受两个上限约束。
@@ -300,7 +360,6 @@ export function advanceTask(db: Database, task: VideoTask, time: number, execute
         task.error = `${task.error}；${guidance}`
         stage.error = task.error
         result.suggestions.push(guidance)
-        stage.output = JSON.stringify(result, null, 2)
         log(task, guidance, 'warn')
       }
       return true
@@ -350,7 +409,10 @@ function assetsFor(db: Database, task: VideoTask): Asset[] {
 }
 function subtitles(task: VideoTask): string {
   return task.shots
-    .map((shot, i) => `${i + 1}\n${srtTime(shot.start)} --> ${srtTime(shot.end)}\n${shot.description}\n`)
+    .map((shot, i) => {
+      const text = [shot.dialogue, shot.voiceover, shot.screenText].find(value => value?.trim()) || shot.description
+      return `${i + 1}\n${srtTime(shot.start)} --> ${srtTime(shot.end)}\n${text}\n`
+    })
     .join('\n')
 }
 function srtTime(seconds: number): string {

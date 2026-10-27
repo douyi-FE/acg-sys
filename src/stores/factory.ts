@@ -23,6 +23,7 @@ import { reviewActionReason, REVIEW_UNAVAILABLE } from '../services/pipeline'
 import { useAuthStore } from './auth'
 import type { ContentSeries, ArticleCreation } from '../types'
 import type { ReviewIssue, ReviewFeedback } from '../types'
+import { withVideoShotDefaults } from '../types'
 
 function emptyWorkspace(): Database {
   return {
@@ -36,7 +37,13 @@ async function workspace(): Promise<Database> {
     throw new Error('后端 /workspace 尚未返回兼容 Database 投影；拒绝填充 Mock 数据')
   }
   // 旧页面不应透传任何供应商媒体 URL；真实预览统一走 AuthorizedAsset。
-  return { ...data, assets: data.assets.map(asset => ({ ...asset, url: '', cover: '' })) }
+  return {
+    ...data,
+    tasks: data.tasks.map(task => task.kind === 'video'
+      ? { ...task, shots: task.shots.map(withVideoShotDefaults) }
+      : task),
+    assets: data.assets.map(asset => ({ ...asset, url: '', cover: '' })),
+  }
 }
 
 export const MOCK_LATENCY = 120
@@ -110,6 +117,10 @@ export const useFactoryStore = defineStore('factory', () => {
 
   return {
     db,
+    evaluateMockReview: (task: VideoTask) => run(() => {
+      if (!useAuthStore().can('tasks.update')) throw new Error('缺少 tasks.update 权限')
+      return mockApi.evaluateReview(task.id, task.updatedAt)
+    }),
     review: (task: VideoTask, action: 'approve' | 'reject', feedback?: ReviewIssue) => run(() => {
       if (!useAuthStore().can('tasks.update')) throw new Error('缺少 tasks.update 权限')
       return mockApi.action(task.id, action, feedback, task.updatedAt)
@@ -236,7 +247,22 @@ export const useFactoryStore = defineStore('factory', () => {
     saveQualityConfigs: (configs: QualityGateConfig[]): Promise<QualityGateConfig[]> => {
       const input = clone(configs)
       return run(() => mockApi.saveQualityConfigs(input),
-        () => serverRequest<QualityGateConfig[]>('/quality-configs', 'PUT', input))
+        async () => {
+          const existing = await serverRequest<(QualityGateConfig & { id: string })[]>('/quality-gates')
+          const saved: QualityGateConfig[] = []
+          for (const row of existing.filter(row => !input.some(config => config.stageId === row.stageId)))
+            await serverRequest(`/quality-gates/${segment(row.id)}`, 'PATCH', { enabled: false })
+          for (const config of input) {
+            const row = existing.find(item => item.stageId === config.stageId)
+            const { threshold, enabled, criteria } = config
+            saved.push(await serverRequest<QualityGateConfig>(
+              row ? `/quality-gates/${segment(row.id)}` : '/quality-gates',
+              row ? 'PATCH' : 'POST',
+              { ...(!row ? { stageId: config.stageId } : {}), threshold, enabled, criteria },
+            ))
+          }
+          return saved
+        })
     },
     toggleModel: (id: string): Promise<void> =>
       run(() => {
