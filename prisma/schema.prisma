@@ -28,6 +28,7 @@ model User {
   sessions            RefreshSession[]
   tasks               Task[]
   series              ContentSeries[]
+  automation          FactoryAutomation?
   executions          Execution[]
   assets              Asset[]
   createdAt           DateTime @default(now())
@@ -130,12 +131,26 @@ model ContentSeries {
   name        String @db.VarChar(100)
   description String @db.Text
   style       String @db.VarChar(500)
+  requireHumanReview Boolean @default(true)
   coverUrl    String? @db.VarChar(2048)
   avatarUrl   String? @db.VarChar(2048)
   tasks       Task[]
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   @@index([userId, updatedAt])
+}
+
+// Durable, user-scoped automation aggregate. Busy is a fail-closed execution lock;
+// an interrupted process requires operator reconciliation, never automatic replay.
+model FactoryAutomation {
+  userId    String @id
+  user      User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  config    Json
+  state     Json
+  busy      Boolean @default(false)
+  lockToken String? @db.VarChar(36)
+  lockStartedAt DateTime?
+  updatedAt DateTime @updatedAt
 }
 
 // Original issue fields are immutable; summary/status are managed independently.

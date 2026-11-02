@@ -2,7 +2,57 @@
 
 面向 AI 短视频与热点文章的内容生产工作空间。采用 Vue 3、TypeScript、Vite、Ant Design Vue、Vue Router 和 Pinia。
 
-## 环境准备清单
+## 文章工厂：手动启动一轮后自动完成
+
+热点工厂的“文章自动化工作台”支持授权来源采集、带引用的 AI 分类生成、匹配或创建用户自己的系列，以及按生成时审核策略发布。自定义系列支持按名称和描述检索资料或原创。原创不宣称实时热点。这里没有定时调度器，关闭页面不会取消后端已接受的轮次。
+
+### 增量数据库交付（本次未执行）
+
+增量 SQL 位于 `prisma/migrations/202610280001_factory_automation/migration.sql`，接在既有 migration 链之后：
+
+- 为 `ContentSeries` 添加 `requireHumanReview BOOLEAN NOT NULL DEFAULT true`，旧系列全部默认需要审核。
+- 创建 `FactoryAutomation`，通过用户外键隔离配置、文章、运行记录，以及执行锁令牌和开始时间。
+- 不改动现有 Task、旧文章数据或视频审核字段；自动化文章以独立类型存储在该表的 JSON 中，通过文章列表的独立入口查看审核详情。
+
+部署人员应先备份并核对已有 migration 历史，在测试库验证后，再安排执行 `pnpm server:db:migrate`；本次开发和测试**没有执行该命令、db push 或真实数据库迁移**。部署顺序为迁移、生成 Prisma 客户端、构建并重启后端。已有数据库若手工应用过同名结构，应先核对迁移历史，不能直接重复执行 ALTER。MySQL DDL 不支持整体事务回滚，故不要以删除已有数据作为回退方案；回退应用前先停用该功能并保留新表备份。
+
+### 通用 HTTP 契约与配置位置
+
+模型继续使用后台“AI 服务配置/模型”中的可用文字模型，密钥只由后端读取。来源和发布平台在工作台分别配置，不提供虚构的微博/腾讯/百度公开端点。平台专用 API 可通过获得授权的网关转换为以下契约：
+
+- 热点来源：GET，返回 `{"items":[{"title":"标题","url":"https://原文","summary":"摘要"}]}`。
+- 系列检索：POST `{"query":"系列名称\\n系列描述","limit":10}`，返回同样的 items。
+- 发布：POST `{account,title,body,references,idempotencyKey}`，同时携带 `Idempotency-Key` 请求头。成功必须返回非空 `externalId`，可附加 `url`。接入服务应按幂等键去重。
+- 工作台接入项：`{id,name,baseUrl,path,credentialRef}`；发布项另需 `account`。仅 HTTPS，禁止跟随重定向，响应大小和请求时间受限。
+
+后端进程环境（本地为根目录 `.env`，生产为部署密钥配置）：
+
+```dotenv
+FACTORY_ALLOWED_HOSTS=authorized-gateway.example
+FACTORY_CREDENTIALS_JSON='{"USER_ID":{"source-ref":{"token":"REPLACE","baseUrl":"https://authorized-gateway.example","path":"/items"},"publish-ref":{"token":"REPLACE","baseUrl":"https://authorized-gateway.example","path":"/publish","account":"ACCOUNT_ID"}}}'
+```
+
+凭据按用户 ID、引用名及目标地址/路径/账号绑定，不能拿一个引用向其他地址发送密钥。不要把 token 填入工作台 JSON、前端环境或提交进 Git。示例域名只是契约占位，并非可用平台接口。缺少账号、接入或授权显示 `NOT_CONFIGURED`，不会假成功。
+
+### Strata Agent（可选）
+
+Strata 可作为可选研究创作引擎，旧 HTTP 配置继续可用。在工作台选择 Strata，填写 **Host 根地址（不能带 `/v1`）**，点击“检测 Agent 并读取实际模型”，选择已加载实例或已配置 API 模型，再填写平台、域名范围和创作要求；无需自建采集 API。将 Host 的精确 `host:port` 加入 `FACTORY_ALLOWED_HOSTS`。每轮固定 `mode:"plan"`，不自动批准、不切 Bypass，不把发布账号或凭据传给 Agent；结果仍走本项目系列归类、审核和发布快照。
+
+仅同机回环 HTTP 或受控 HTTPS 网关可用。网关凭据在 `FACTORY_CREDENTIALS_JSON` 的当前用户/引用下配置 `{baseUrl,purpose:"strata",secretEncrypted}`，密文使用现有 `encryptSecret` / `AI_SECRET_KEY` AES-GCM 机制生成；Bearer 是网关认证，**不是上游 Host 的稳定远程认证契约**。上游 `/api/` 只检查存在的 Origin 是否为本机，不能将管理 Host 直接暴露公网。网关应仅放行 GET status/native/model-providers、POST chat/stream/chat/stop，Host 使用隔离工作目录，不挂载生产发布凭据。
+
+源码证据固定于 [Strata commit 5e8a4cca](https://github.com/Niko1221/Strata/tree/5e8a4cca7d690ac60ca37eb09e7d0e010099ad6d)：`apps/host/server/index.mjs` 的 605–639（model choice/mode）、969–977（Host 认证边界）、997/1057（模型枚举）、1889/1970/1980–2038（status/stop/NDJSON 与降级）；`agent/agent-bridge.mjs` 的 187–202、509（状态与 agent start）；`agent/events.mjs` 的 331–379（工具成功/失败与 result）；`agent/profile.mjs` 的 40–54、`agent/plugins/strata-gate.mjs`（Plan 只读策略）。接入拒绝 notice、非 Plan/非 Agent、无联网成功、无证据引用、跨域来源和不完整输出；180 秒总时限、2 MiB 流上限，失败主动 stop，stop 失败单独显示 BLOCKED。来源时间允许 `unknown`，检索时间由本项目记录；工具证据只证明来源被搜索/读取，不证明事实正确。原创不要求 web，明确标原创。已用本地真实 HTTP 模拟验证契约，未安装或实连 Strata/Harness，也未真实发布；上游升级需重新验证。Mock 按“填入 Strata 模拟流程”演示，不伪称真实研究。
+
+### 审核、长请求和恢复
+
+新系列默认人工审核。关闭文章审核必须输入完整确认文字；文章保留生成时的审核与目标快照，后续配置改动不能放行已等待审核的文章。视频审核完全独立。`APPROVED` 仅表示允许发布，应查看每个目标的 `PUBLISHED/NOT_CONFIGURED/UNKNOWN/SENDING`；Mock 只显示 `SIMULATED`。
+
+前端长写请求最多等待 40 分钟，并每 3 秒读取后端状态；请求错误后先读取实际状态，不自动重复提交。后端每用户最多一个写操作，普通异常在 finally 中释放锁。`SENDING` 在外发前落库；响应未知的发布保留 `UNKNOWN`，不自动重试或把它当成成功。
+
+进程崩溃可能留下锁：读接口会显示 busy 和 recoverable。每次持久化进展均更新锁时间（lockStartedAt）；一小时没有进展才显示“释放中断锁（不重发文章）”，对应 `POST /api/factory-automation/recover`。恢复事务撤销旧执行令牌、将 RUNNING 标为 BLOCKED、SENDING 标为 UNKNOWN；旧进程的后续状态写入失败，因此不能借恢复重发。此动作仅恢复工作台使用，不解决外部发布结果；UNKNOWN 必须在目标平台人工核对，当前未提供自动对账接口。
+
+文章列表与系列卡片会合并展示自动化文章索引及计数，但不伪装成旧 Article，也不写回旧草稿库。当前每用户最多 500 篇自动化文章，尚无自动归档。无凭据演示使用 `pnpm dev:demo`，在工作台填入演示配置并显式启用后启动一轮，所有资料、生成、发布都是本地模拟。
+
+## 基础环境准备清单
 
 | 软件    | 准备内容                                                      |
 | ------- | ------------------------------------------------------------- |
@@ -11,6 +61,7 @@
 | MySQL   | `8.4`，已在本机运行                                           |
 | Ollama  | 已在本机运行，并安装所需模型                                  |
 | ComfyUI | 已在本机运行，并准备好可运行的 API 格式工作流及所需模型、节点 |
+| Strata（可选） | 受控 Host + DeepSeek Harness + 可用模型和搜索工具；工作台配置根地址、实际模型、平台/域名/prompt |
 
 ## 服务配置说明
 

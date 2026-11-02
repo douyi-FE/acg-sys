@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, useId } from 'vue'
+import { useFieldValidation, textField } from '../composables/fieldValidation'
 import { useFactoryStore } from '../stores/factory'
 import { imageUrlError } from '../services/series'
 
@@ -12,6 +13,8 @@ const store = useFactoryStore()
 const open = ref(false)
 const busy = ref(false)
 const error = ref('')
+const fieldId = useId()
+const { vField, validateFields, resetValidation } = useFieldValidation()
 const form = reactive({ name: '', description: '', style: '', coverUrl: '', avatarUrl: '' })
 const series = computed(() => store.db.series ?? [])
 
@@ -21,9 +24,10 @@ function update(value: string) {
 function reset() {
   Object.assign(form, { name: '', description: '', style: '', coverUrl: '', avatarUrl: '' })
   error.value = ''
+  resetValidation()
 }
 async function save() {
-  if (busy.value) return
+  if (busy.value || !validateFields()) return
   if (!form.name.trim() || !form.description.trim() || !form.style.trim()) {
     error.value = '请填写系列名称、主题背景和统一风格'
     return
@@ -58,7 +62,7 @@ async function save() {
 </script>
 
 <template>
-  <div class="series-picker">
+  <div class="series-picker" :class="{ 'series-create': createOnly }">
     <a-button v-if="createOnly" type="primary" @click="open = true; reset()">新建系列</a-button>
     <div v-else class="picker-row">
       <label for="series-picker-select">所属系列</label>
@@ -69,11 +73,11 @@ async function save() {
     </div>
     <a-modal v-model:open="open" title="新建系列" :confirm-loading="busy" @ok="save" @cancel="reset">
       <a-alert v-if="error" type="error" show-icon :message="error" />
-      <div class="form-field"><label>系列名称</label><a-input v-model:value="form.name" placeholder="例如：明朝历史" /></div>
-      <div class="form-field"><label>主题描述</label><a-textarea v-model:value="form.description" :rows="3" placeholder="描述系列持续关注的内容范围" /></div>
-      <div class="form-field"><label>统一风格</label><a-input v-model:value="form.style" placeholder="例如：纪录片叙事、客观克制" /></div>
-      <div class="form-field"><label>封面图片地址（可选）</label><a-input v-model:value="form.coverUrl" placeholder="https://..." /></div>
-      <div class="form-field"><label>头像图片地址（可选）</label><a-input v-model:value="form.avatarUrl" placeholder="https://..." /></div>
+      <div v-field="textField(form.name, '系列名称', 100)" class="form-field"><label :for="`${fieldId}-name`">系列名称</label><a-input :id="`${fieldId}-name`" v-model:value="form.name" placeholder="例如：明朝历史" /></div>
+      <div v-field="textField(form.description, '主题背景', 4000)" class="form-field"><label :for="`${fieldId}-description`">主题背景</label><a-textarea :id="`${fieldId}-description`" v-model:value="form.description" :rows="3" placeholder="描述系列持续关注的内容范围" /></div>
+      <div v-field="textField(form.style, '统一风格', 500)" class="form-field"><label :for="`${fieldId}-style`">统一风格</label><a-input :id="`${fieldId}-style`" v-model:value="form.style" placeholder="例如：纪录片叙事、客观克制" /></div>
+      <div v-field="imageUrlError(form.coverUrl)" class="form-field"><label :for="`${fieldId}-cover`">封面图片 URL（可选）</label><a-input :id="`${fieldId}-cover`" v-model:value="form.coverUrl" placeholder="https://..." /></div>
+      <div v-field="imageUrlError(form.avatarUrl)" class="form-field"><label :for="`${fieldId}-avatar`">头像图片 URL（可选）</label><a-input :id="`${fieldId}-avatar`" v-model:value="form.avatarUrl" placeholder="https://..." /></div>
       <p class="hint">当前支持 HTTP(S) 图片地址，暂不支持直接上传图片。</p>
     </a-modal>
   </div>

@@ -5,10 +5,12 @@ import { useRoute, useRouter } from 'vue-router'
 import { useFactoryStore } from '../../stores/factory'
 import type { HotTopic } from '../../types'
 import PageHeader from '../../components/PageHeader.vue'
+import FactoryAutomation from '../../components/FactoryAutomation.vue'
 import SeriesPicker from '../../components/SeriesPicker.vue'
 import ArticleList from '../library/ArticleList.vue'
 import { useAuthStore } from '../../stores/auth'
 const auth = useAuthStore()
+const automation = ref<InstanceType<typeof FactoryAutomation>>()
 const seriesId = ref<string>()
 const subject = ref('')
 const { vField: vSubjectField, validateFields: validateSubject } = useFieldValidation()
@@ -148,8 +150,11 @@ async function create() {
       title="AI 热点工厂"
       description="按系列管理文章项目；从系列卡片进入文章创建。"
       eyebrow="CONTENT INTELLIGENCE"
-    />
-    <ArticleList v-if="showSeriesBrowser" embedded />
+    >
+      <a-button v-if="!route.query.automationArticle" type="primary" :disabled="!automation || !auth.can('tasks.update')" @click="automation?.openConfig()">自动化工作台</a-button>
+    </PageHeader>
+    <ArticleList v-if="showSeriesBrowser && !route.query.automationArticle" embedded />
+    <FactoryAutomation v-if="showSeriesBrowser" ref="automation" />
     <section v-if="showCustomCreation && auth.can('tasks.create')" id="custom-article" class="panel custom-article">
       <div class="section-head">
         <h2>自定义主题文章</h2>

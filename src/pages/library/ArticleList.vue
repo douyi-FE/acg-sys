@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useAutomationIndex } from '../../stores/automation'
 import { useFactoryStore } from '../../stores/factory'
 import PageHeader from '../../components/PageHeader.vue'
 import SeriesBrowser from '../../components/SeriesBrowser.vue'
@@ -8,6 +9,8 @@ import { useRoute } from 'vue-router'
 import { TASK_STATUS_LABELS } from '../../types'
 defineProps<{ embedded?: boolean }>()
 const store = useFactoryStore()
+const automation = useAutomationIndex()
+onMounted(() => automation.refresh())
 const route = useRoute()
 const query = ref('')
 const status = ref('')
@@ -18,6 +21,7 @@ const standaloneTasks = computed(() => store.db.tasks.filter(task =>
 const projects = computed(() => [
   ...store.db.articles.map(article => ({ seriesId: taskById.value.get(article.taskId)?.seriesId })),
   ...standaloneTasks.value,
+  ...automation.articles.map(article => ({ seriesId: article.series.id })),
 ])
 function inSeries(seriesId?: string | null) {
   return route.query.series === '__none' ? !seriesId : seriesId === route.query.series
@@ -30,6 +34,8 @@ const articles = computed(() =>
 )
 const tasks = computed(() => standaloneTasks.value.filter(task => inSeries(task.seriesId) &&
   task.title.toLowerCase().includes(query.value.trim().toLowerCase()) && (!status.value || task.status === status.value)))
+const automaticArticles = computed(() => automation.articles.filter(article => inSeries(article.series.id) &&
+  article.title.toLowerCase().includes(query.value.trim().toLowerCase()) && (!status.value || status.value === article.status)))
 </script>
 <template>
   <div class="page-stack">
@@ -42,7 +48,8 @@ const tasks = computed(() => standaloneTasks.value.filter(task => inSeries(task.
         ><a-button type="primary">从热点创建文章</a-button></router-link
       ></PageHeader
     >
-    <SeriesBrowser :items="projects" unit="个文章项目" :create-kind="embedded ? 'article' : undefined">
+    <a-alert v-if="automation.error" type="warning" :message="automation.error" />
+    <SeriesBrowser :items="projects" :extra-series="automation.series" unit="个文章项目" :create-kind="embedded ? 'article' : undefined">
     <div class="filters">
       <a-input
         v-model:value="query"
@@ -56,15 +63,24 @@ const tasks = computed(() => standaloneTasks.value.filter(task => inSeries(task.
           { value: 'draft', label: '草稿' },
           { value: 'review', label: '核验中' },
           { value: 'approved', label: '已人工审核' },
+          { value: 'AWAITING_REVIEW', label: '自动化文章 · 待人工审核' },
+          { value: 'APPROVED', label: '自动化文章 · 已放行（发布状态见详情）' },
+          { value: 'REJECTED', label: '自动化文章 · 已拒绝' },
           ...Object.entries(TASK_STATUS_LABELS).map(([value, label]) => ({ value, label: `生产任务 · ${label}` })),
         ]"
       />
     </div>
-    <p class="muted">{{ articles.length + tasks.length }} 个结果 · 草稿与其生产任务计为同一个项目</p>
+    <p class="muted">{{ articles.length + tasks.length + automaticArticles.length }} 个结果 · 草稿与其生产任务计为同一个项目；自动化文章独立存储</p>
     <section
-      v-if="articles.length || tasks.length"
+      v-if="articles.length || tasks.length || automaticArticles.length"
       class="article-grid"
     >
+      <article v-for="article in automaticArticles" :key="`automation:${article.id}`" class="panel">
+        <span class="eyebrow">自动化文章 · {{ article.status }}</span>
+        <h2>{{ article.title }}</h2>
+        <p>{{ article.body.slice(0, 160) }}</p>
+        <router-link :to="{ path: '/hot-topics', query: { automationArticle: article.id }, hash: `#automation-${article.id}` }">查看自动化文章与审核详情 →</router-link>
+      </article>
       <article
         v-for="article in articles"
         :key="article.id"

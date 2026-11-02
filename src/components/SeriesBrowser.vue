@@ -7,7 +7,7 @@ import SeriesPicker from './SeriesPicker.vue'
 import { useAuthStore } from '../stores/auth'
 import { isMockMode } from '../api/mode'
 
-const props = defineProps<{ items: { seriesId?: string | null }[]; unit: string; createKind?: 'video' | 'article' }>()
+const props = defineProps<{ items: { seriesId?: string | null }[]; unit: string; createKind?: 'video' | 'article'; extraSeries?: { id: string; name: string; description: string }[] }>()
 const auth = useAuthStore()
 const store = useFactoryStore()
 const route = useRoute()
@@ -21,6 +21,8 @@ const groups = computed(() => {
   const names = new Map((store.db.series ?? []).map(row => [row.id, {
     id: row.id, name: row.name, description: row.description, coverUrl: row.coverUrl, avatarUrl: row.avatarUrl,
   }]))
+  for (const row of props.extraSeries ?? []) if (!names.has(row.id))
+    names.set(row.id, { ...row, coverUrl: null, avatarUrl: null })
   for (const item of props.items) {
     if (item.seriesId && !names.has(item.seriesId)) names.set(item.seriesId, {
       id: item.seriesId, name: '已关联系列（信息不可用）', description: '浏览此系列的已有项目', coverUrl: null, avatarUrl: null,

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common'
+import { FactoryAutomationController } from './automation/controller'
 import { SeriesController } from './resources/series'
 import { JwtModule } from '@nestjs/jwt'
 import { APP_GUARD } from '@nestjs/core'
@@ -16,7 +17,7 @@ import { UsersController, RolesController, PermissionsController, AuditLogsContr
     if (!secret || secret.length < 32) throw new Error('JWT_ACCESS_SECRET must be at least 32 characters')
     return { secret }
   } })],
-  controllers: [SeriesController, AuthController, HealthController, WorkspaceController, TasksController, AssetsController, ExecutionsController, WorkflowsController, ProvidersController, ModelsController, PipelinesController, StagesController, QualityGatesController, UsersController, RolesController, PermissionsController, AuditLogsController],
+  controllers: [FactoryAutomationController, SeriesController, AuthController, HealthController, WorkspaceController, TasksController, AssetsController, ExecutionsController, WorkflowsController, ProvidersController, ModelsController, PipelinesController, StagesController, QualityGatesController, UsersController, RolesController, PermissionsController, AuditLogsController],
   providers: [
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_GUARD, useClass: PermissionGuard },
