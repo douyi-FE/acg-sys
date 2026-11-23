@@ -31,7 +31,7 @@ async function health() {
     database.value = payload.data.database === 'up' ? '已就绪' : '未就绪 (503)'
     reasonCode.value = payload.data.reason?.code ?? ''
     reason.value = payload.data.reason?.message ?? (
-      payload.data.database === 'down' ? '数据库未就绪，请检查服务端数据库配置。' : ''
+      payload.data.database === 'down' ? '本地文件存储尚未就绪，请检查服务端 storage 目录权限。' : ''
     )
   } catch (error) {
     backend.value = '不可连接'
@@ -63,7 +63,7 @@ async function retry() {
       <p class="lead">前端已经启动，但后端依赖尚未就绪。没有创建模拟登录，也没有展示私有数据。</p>
       <div class="dependency-list">
         <div>后端：{{ backend }}</div>
-        <div>数据库：{{ database }}</div>
+        <div>存储（本地数据文件）：{{ database }}</div>
         <div>ComfyUI / LLM：未探测，不影响页面启动</div>
         <div><span class="status-dot readonly" />当前页面：离线只读</div>
       </div>
@@ -71,9 +71,6 @@ async function retry() {
       <section v-if="reason" class="diagnostic" aria-label="故障原因">
         <strong>{{ reasonCode || 'SERVICE_UNAVAILABLE' }}</strong>
         <p>{{ reason }}</p>
-        <p v-if="reasonCode === 'DATABASE_URL_MISSING'">
-          请在服务端配置 DATABASE_URL 后重启后端；数据库连接串不应在浏览器页面中填写或保存。
-        </p>
       </section>
       <div class="actions">
         <a-button type="primary" :loading="retrying" @click="retry">重试连接</a-button>

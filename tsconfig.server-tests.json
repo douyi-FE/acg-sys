@@ -6,6 +6,6 @@
     "emitDecoratorMetadata": false,
     "verbatimModuleSyntax": false
   },
-  "include": ["tests/server*.test.ts", "apps/server/src/**/*.ts", "prisma/seed.ts"],
+  "include": ["tests/server*.test.ts", "apps/server/src/**/*.ts"],
   "exclude": ["node_modules", "**/dist"]
 }

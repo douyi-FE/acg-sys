@@ -6,15 +6,9 @@
 
 热点工厂的“文章自动化工作台”支持授权来源采集、带引用的 AI 分类生成、匹配或创建用户自己的系列，以及按生成时审核策略发布。自定义系列支持按名称和描述检索资料或原创。原创不宣称实时热点。这里没有定时调度器，关闭页面不会取消后端已接受的轮次。
 
-### 增量数据库交付（本次未执行）
+### 本地文件存储（替代数据库）
 
-增量 SQL 位于 `prisma/migrations/202610280001_factory_automation/migration.sql`，接在既有 migration 链之后：
-
-- 为 `ContentSeries` 添加 `requireHumanReview BOOLEAN NOT NULL DEFAULT true`，旧系列全部默认需要审核。
-- 创建 `FactoryAutomation`，通过用户外键隔离配置、文章、运行记录，以及执行锁令牌和开始时间。
-- 不改动现有 Task、旧文章数据或视频审核字段；自动化文章以独立类型存储在该表的 JSON 中，通过文章列表的独立入口查看审核详情。
-
-部署人员应先备份并核对已有 migration 历史，在测试库验证后，再安排执行 `pnpm server:db:migrate`；本次开发和测试**没有执行该命令、db push 或真实数据库迁移**。部署顺序为迁移、生成 Prisma 客户端、构建并重启后端。已有数据库若手工应用过同名结构，应先核对迁移历史，不能直接重复执行 ALTER。MySQL DDL 不支持整体事务回滚，故不要以删除已有数据作为回退方案；回退应用前先停用该功能并保留新表备份。
+后端数据不再依赖 MySQL/Prisma，而是以 JSON 文件形式保存在 `storage/`（默认 `./storage`，可用 `STORAGE_PATH` 指定）。每个模型一个 `<model>.json`（用户、角色、权限、任务、执行、资产、工作流、流水线、自动化配置等）。首次启动后端时会用 `INITIAL_ADMIN_USERNAME` / `INITIAL_ADMIN_PASSWORD` 初始化管理员、内置角色与默认流水线；已存在数据时不重复创建。适合单机三五人使用，无需安装或维护数据库服务。
 
 ### 通用 HTTP 契约与配置位置
 
@@ -58,27 +52,26 @@ Strata 可作为可选研究创作引擎，旧 HTTP 配置继续可用。在工�
 | ------- | ------------------------------------------------------------- |
 | Node.js | `20.19.x` 或 `>=22.12`                                        |
 | pnpm    | `10.15.0`                                                     |
-| MySQL   | `8.4`，已在本机运行                                           |
 | Ollama  | 已在本机运行，并安装所需模型                                  |
 | ComfyUI | 已在本机运行，并准备好可运行的 API 格式工作流及所需模型、节点 |
 | Strata（可选） | 受控 Host + DeepSeek Harness + 可用模型和搜索工具；工作台配置根地址、实际模型、平台/域名/prompt |
 
+> 后端数据保存为本地 JSON 文件（`storage/`，默认 `./storage`），无需 MySQL 或任何数据库服务。
+
 ## 服务配置说明
 
-以下按后端与已有 MySQL、Ollama、ComfyUI 均在本机运行填写。先将项目根目录的 `.env.example` 复制为 `.env`，再填写下表中的必需配置；密码和密钥占位值需替换为自己的值。
+以下按后端与本机 Ollama、ComfyUI 均在本机运行填写。先将项目根目录的 `.env.example` 复制为 `.env`，再填写下表中的必需配置；密码和密钥占位值需替换为自己的值。
 
 | 服务                | 配置示例                                             | 用户名(如需要) | 密码或密钥(如需要)                             | 填写位置与.env字段                                                |
 | ------------------- | ---------------------------------------------------- | -------------- | ---------------------------------------------- | ----------------------------------------------------------------- |
-| MySQL               | `127.0.0.1:3306`，数据库 `content_factory`           | `factory`      | `YOUR_DB_PASSWORD`                             | 根目录 `.env`：`DATABASE_URL`，填写完整连接串                     |
 | Ollama              | 类型 `OLLAMA`；`baseUrl` 为 `http://127.0.0.1:11434` | 无             | 留空                                           | 真实模式页面「AI 服务配置」：填写类型和 `baseUrl` 根地址          |
 | ComfyUI             | 类型 `COMFYUI`；`baseUrl` 为 `http://127.0.0.1:8188` | 无             | 留空                                           | 真实模式页面「AI 服务配置」：填写类型和 `baseUrl` 根地址          |
-| 管理员账号（必需）  | 首次初始化时使用，密码须为 12–128 字符               | `admin`        | `REPLACE_WITH_12_TO_128_CHAR_PASSWORD`         | 根目录 `.env`：`INITIAL_ADMIN_USERNAME`、`INITIAL_ADMIN_PASSWORD` |
+| 管理员账号（必需）  | 首次启动时使用，密码须为 12–128 字符               | `admin`        | `REPLACE_WITH_12_TO_128_CHAR_PASSWORD`         | 根目录 `.env`：`INITIAL_ADMIN_USERNAME`、`INITIAL_ADMIN_PASSWORD` |
 | JWT 密钥（必需）    | 至少 32 字符的随机密钥                               | 无             | `REPLACE_WITH_RANDOM_SECRET_AT_LEAST_32_CHARS` | 根目录 `.env`：`JWT_ACCESS_SECRET`                                |
 | AI 加密密钥（必需） | 64 位十六进制字符串                                  | 无             | `REPLACE_WITH_64_HEX_CHARACTERS`               | 根目录 `.env`：`AI_SECRET_KEY`                                    |
 | AI 允许列表（必需） | `127.0.0.1:8188,127.0.0.1:11434`                     | 无             | 无                                             | 根目录 `.env`：`ALLOWED_AI_HOSTS`                                 |
 
 ```dotenv
-DATABASE_URL=mysql://factory:YOUR_DB_PASSWORD@127.0.0.1:3306/content_factory
 INITIAL_ADMIN_USERNAME=admin
 INITIAL_ADMIN_PASSWORD=REPLACE_WITH_12_TO_128_CHAR_PASSWORD
 JWT_ACCESS_SECRET=REPLACE_WITH_RANDOM_SECRET_AT_LEAST_32_CHARS
@@ -86,7 +79,7 @@ AI_SECRET_KEY=REPLACE_WITH_64_HEX_CHARACTERS
 ALLOWED_AI_HOSTS=127.0.0.1:8188,127.0.0.1:11434
 ```
 
-MySQL 使用 `mysql://` 协议，不是 HTTP 地址；请确保数据库和账号已存在，连接串中的密码与 MySQL 实际密码一致，密码中的 URL 特殊字符需百分号编码。
+首次启动后端时会用 `INITIAL_ADMIN_USERNAME` / `INITIAL_ADMIN_PASSWORD` 自动在 `storage/` 下初始化管理员、角色与默认流水线数据；已有数据时不会重复创建。
 
 以下命令执行两次，将两个不同结果分别填入 `JWT_ACCESS_SECRET` 和 `AI_SECRET_KEY`：
 
@@ -157,15 +150,15 @@ pnpm test:e2e
 
 ## 当前版本的运行边界
 
-第三阶段已增量加入 NestJS + Prisma + MySQL 后端，但真实服务是否可用取决于本机配置。浏览器只访问同源 `/api`，不会直接连接 MySQL、ComfyUI 或 LLM。
+第三阶段已增量加入 NestJS 后端（本地文件存储），但真实服务是否可用取决于本机配置。浏览器只访问同源 `/api`，不会直接连接 ComfyUI 或 LLM。
 
 - 生产构建永远是真实模式：`import.meta.env.PROD` 会拒绝 Mock 权限快捷方式，即使构建环境误设 `VITE_API_MODE=mock`。只有开发 bundle 能启用 Mock；后端从不信任前端 mode，也不跳过 JWT / RBAC。
 - `VITE_API_MODE=real` 走后端认证、RBAC、任务、执行、工作流、模型、资产和审计 API；开发启动器默认 DEVELOPMENT DEMO，`npm run dev:real` 才进入真实服务。
 - Mock 模式明确标注为模拟数据：热点不是实时新闻，生成文本和质量评分不代表真实模型判断，也不会将模拟任务包装成真实 MP4。
 - 真实模式使用 JWT access token + httpOnly、轮换 refresh cookie；管理员初始化密码只从本地 `INITIAL_ADMIN_PASSWORD` 读取并保存为 hash，首次登录必须改密。
 - ComfyUI、OpenAI-compatible LLM 和 Ollama 的请求由 NestJS 后端代理，Secret 加密保存并脱敏返回；AI 结果归档为受权限控制的 Asset。
-- MySQL、ComfyUI、LLM 当前是否可联通请运行 `npm run check:services` 并查看实际健康状态。离线时不能把协议测试当作真实联调成功。
-- 浏览器 localStorage 仍仅用于 Mock 工作区；真实模式以 MySQL 和服务端资产存储为事实源。
+- ComfyUI、LLM 当前是否可联通请运行 `npm run check:services` 并查看实际健康状态。离线时不能把协议测试当作真实联调成功。
+- 浏览器 localStorage 仍仅用于 Mock 工作区；真实模式以 `storage/` 本地文件存储和服务端资产存储为事实源。
 
 ## 使用路线
 
@@ -181,22 +174,20 @@ pnpm test:e2e
 
 ```sh
 cp .env.example .env
-# 仅在本机环境或交互式进程中填写 INITIAL_ADMIN_PASSWORD、JWT_ACCESS_SECRET、AI_SECRET_KEY、
-# DATABASE_URL 及 MySQL 密码；不要提交 .env。
+# 仅在本机环境或交互式进程中填写 INITIAL_ADMIN_PASSWORD、JWT_ACCESS_SECRET、AI_SECRET_KEY；
+# 不要提交 .env。
 pnpm install
-# 以下初始化命令用于新建开发库；已有库先按部署手册确认迁移基线并备份。
-npm run server:db:init
 npm run dev:real
 ```
 
-开发真实模式下，即使 MySQL、ComfyUI、LLM 离线，后端仍启动并让页面显示离线错误；不会回退、不跳过真实认证。数据库离线不再阻止 Nest 进程启动，便于生产页面显示安全的 503；`NODE_ENV=production` 仍绝不启用 Mock 或认证绕过。生产环境仍应监控并修复数据库，而不是把 503 当成功。
+开发真实模式下，ComfyUI、LLM 离线时后端仍启动并让页面显示离线错误；不会回退、不跳过真实认证。后端数据保存到本地 `storage/` 目录，无需数据库；首次启动会用 `INITIAL_ADMIN_USERNAME` / `INITIAL_ADMIN_PASSWORD` 初始化管理员与默认数据。
 
-- `GET /api/health/live`：进程存活返回 200；`GET /api/health`：数据库可用返回 200，否则返回 503，包含 `backend`、`database` 和依赖状态。ComfyUI/LLM 标记 `not_checked`，不冒充已联网；实际服务探测仍走受权限保护的 API。
-- 数据库未就绪时业务 API 返回安全的 `DATABASE_UNAVAILABLE` / HTTP 503，不能读取私有数据或执行功能操作。数据库恢复后仍必须经过原有 JWT 与权限校验。
-- Prisma 连接/连接池等待限制为 2 秒、socket 等待限制为 3 秒；单次探测不重叠，每次完成后 5 秒再次检查，退出时清理计时器和连接。
-- AI 启动恢复在数据库就绪后重试，成功前禁止提交新执行。只对启动前已有、无 receipt 的 SUBMITTING/RUNNING 执行作保守的未知结果处理；数据库连接失败本身不代表执行失败，不自动重提未知结果。
-- 真实前端显示「应用暂时不可用」、后端/数据库状态及重试按钮。用户可主动选择空白的导航/布局预览，但不创建模拟身份、加载 Mock 数据或装载特权业务页面。连接恢复后重试会重新校验真实会话。
-- `NODE_ENV=production` 在数据库离线时提供 503 并持续重连；缺失/无效的安全配置仍启动失败。ComfyUI/LLM 离线时真实探测与生成不会伪造成功。
+- `GET /api/health/live`：进程存活返回 200；`GET /api/health`：文件存储就绪且安全配置完整返回 200，否则返回 503，包含 `backend`、`database` 和依赖状态。ComfyUI/LLM 标记 `not_checked`，不冒充已联网；实际服务探测仍走受权限保护的 API。
+- 安全配置缺失（如 `JWT_ACCESS_SECRET` 不完整）时业务 API 返回 503，不能读取私有数据或执行功能操作。补齐配置并重启后仍必须经过原有 JWT 与权限校验。
+- 首次启动 seed 失败（例如 `INITIAL_ADMIN_PASSWORD` 缺失或过短）会记录到服务端 `lastError`，但不会阻断其它可用接口；修复 `.env` 后重启即可。
+- AI 启动恢复在文件存储就绪后重试，成功前禁止提交新执行。只对启动前已有、无 receipt 的 SUBMITTING/RUNNING 执行作保守的未知结果处理；存储不可用本身不代表执行失败，不自动重提未知结果。
+- 真实前端显示「应用暂时不可用」、后端/存储状态及重试按钮。用户可主动选择空白的导航/布局预览，但不创建模拟身份、加载 Mock 数据或装载特权业务页面。连接恢复后重试会重新校验真实会话。
+- `NODE_ENV=production` 在存储不可写时提供 503；缺失/无效的安全配置仍启动失败。ComfyUI/LLM 离线时真实探测与生成不会伪造成功。
 - 非默认后端端口可配合 `API_PROXY_TARGET=http://127.0.0.1:<port>` 启动 Vite。开发启动器退出时只终止它自己启动的子进程组。
 
 离线验证（需要本机已有环境配置且数据库确实离线）：
@@ -209,11 +200,11 @@ npx playwright test --config playwright.real.config.ts phase3-offline.spec.ts
 
 Smoke 使用临时端口启动真实 Nest、Vite 和 Chromium，不拦截 API；读取配置交给 Node 环境加载器，不输出连接信息、环境秘密或服务日志，结束后仅清理自己的进程。
 
-2026-09-24 开发/生产边界验证：`npm run typecheck:all`、`npm run lint`、前后端 build 通过；新增开发模式单元与浏览器测试，原有 Mock 生产流程/移动端 Engine 测试 7 项及新增开发页面测试 2 项通过，真实离线/会话测试 7 项通过。`test:smoke:development` 实际启动 `npm run dev`、开发真实后端、生产离线后端与 production preview，验证精确 URL、Enter 重印、离线 503、主动切换演示以及生产构建即使使用 `VITE_API_MODE=mock` 也不能绕过。Smoke 使用独立的不可连接数据库地址和测试凭据，结束后清理自己的进程组。Vite build 仍有主 bundle 超过 500 kB 的体积警告。数据库恢复由自动化替身测试覆盖，本次未启动真实 MySQL/ComfyUI/LLM，也不声称通过真实生成联调。
+2026-09-24 开发/生产边界验证：`npm run typecheck:all`、`npm run lint`、前后端 build 通过；新增开发模式单元与浏览器测试，原有 Mock 生产流程/移动端 Engine 测试 7 项及新增开发页面测试 2 项通过，真实离线/会话测试 7 项通过。`test:smoke:development` 实际启动 `npm run dev`、开发真实后端、生产后端与 production preview，验证精确 URL、Enter 重印、主动切换演示以及生产构建即使使用 `VITE_API_MODE=mock` 也不能绕过。Vite build 仍有主 bundle 超过 500 kB 的体积警告。后端数据层已改为本地文件存储（`storage/`），不再使用 MySQL/Prisma。
 
-Docker Compose 提供 `mysql`、`backend`、`frontend`、`proxy` 四个服务，默认只将生产入口绑定到 `127.0.0.1:8060`，可通过 `PROD_PORT` 配置宿主机入口端口、通过 `PORT` 配置容器内 Nest 后端端口。远程访问必须通过 HTTPS/VPN/受控 Tunnel；不要暴露应用后端、3306、8188 或 LLM 端口。
+Docker Compose 提供 `backend`、`frontend`、`proxy` 三个服务，默认只将生产入口绑定到 `127.0.0.1:8060`，可通过 `PROD_PORT` 配置宿主机入口端口、通过 `PORT` 配置容器内 Nest 后端端口。远程访问必须通过 HTTPS/VPN/受控 Tunnel；不要暴露应用后端、8188 或 LLM 端口。后端数据保存在容器卷 `asset-data` 内。
 
-详细的 Linux/macOS/Windows 安装、数据库初始化与迁移边界、ComfyUI/Ollama、备份和 HTTPS 说明见 [`docs/deployment-guide.md`](docs/deployment-guide.md)；阶段运行记录见 `docs/phase3-running.md`。
+详细的 Linux/macOS/Windows 安装、ComfyUI/Ollama、备份和 HTTPS 说明见 [`docs/deployment-guide.md`](docs/deployment-guide.md)；阶段运行记录见 `docs/phase3-running.md`。
 
 ## 工程结构
 
@@ -231,8 +222,7 @@ src/
   stores/         Pinia 工作空间状态
   types/          跨模块领域模型
 workflows/        版本化 Workflow 与语义输入 Mapping
-apps/server/      NestJS API、认证授权、AI Provider 代理与资产归档
-prisma/           MySQL Schema、迁移与管理员初始化 seed
+apps/server/      NestJS API、认证授权、AI Provider 代理、资产归档与本地文件存储
 tests/            状态机、API / Adapter 及浏览器验收测试
 ```
 
@@ -268,4 +258,4 @@ tests/            状态机、API / Adapter 及浏览器验收测试
 
 ## 部署
 
-`pnpm build` 生成 `dist/`，`pnpm server:build` 生成 NestJS 服务。History Router 需要将非文件路径回退到 `index.html`。真实部署必须同时配置 `/api` 反向代理和 MySQL；仅托管 `dist/` 不会提供共享后端、鉴权或 AI 生成能力。
+`pnpm build` 生成 `dist/`，`pnpm server:build` 生成 NestJS 服务。History Router 需要将非文件路径回退到 `index.html`。真实部署必须同时配置 `/api` 反向代理；仅托管 `dist/` 不会提供共享后端、鉴权或 AI 生成能力。后端数据保存在 `storage/`（容器内为 `/app/storage` 卷），无需数据库。

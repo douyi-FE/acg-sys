@@ -31,11 +31,9 @@ const total = ref(0)
 type List<T> = T[] | { items: T[]; total: number }
 const items = <T,>(value: List<T>) => Array.isArray(value) ? value : value.items
 const roleName = (roleId: string) => roles.value.find(role => role.id === roleId)?.name || '未分配角色'
-const userStats = computed(() => ({
-  total: total.value,
-  enabled: users.value.filter(user => user.enabled).length,
-  pending: users.value.filter(user => user.forceChangePassword).length,
-}))
+// Counted over the whole filtered list; `users` only holds the current page.
+const userCounts = ref({ enabled: 0, pending: 0 })
+const userStats = computed(() => ({ total: total.value, ...userCounts.value }))
 const roleStats = computed(() => ({
   total: roles.value.length,
   enabled: roles.value.filter(role => role.enabled).length,
@@ -47,6 +45,7 @@ async function load() {
     if (kind.value === 'users') {
       const result = items(await serverRequest<List<User>>('/users')).filter(row => row.username.includes(search.value))
       users.value = result.slice((page.value - 1) * 20, page.value * 20); total.value = result.length
+      userCounts.value = { enabled: result.filter(row => row.enabled).length, pending: result.filter(row => row.forceChangePassword).length }
       if (auth.can('roles.read')) roles.value = items(await serverRequest<List<Role>>('/roles'))
     } else if (kind.value === 'roles') {
       roles.value = items(await serverRequest<List<Role>>('/roles'))

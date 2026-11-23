@@ -1,5 +1,5 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, Param, Patch, Post, Req } from '@nestjs/common'
-import { Prisma } from '@prisma/client'
+import { JsonNull, type InputJsonValue } from '../database/types'
 import { ownedSeries, contextForSeries } from './series'
 import { DatabaseService } from '../database/database.service'
 import { RequirePermission, RequestUser } from '../common/permissions'
@@ -310,7 +310,7 @@ export class WorkflowsController {
   }
   @Post() @RequirePermission('workflows.create')
   async create(@Req() req: R, @Body() input: unknown) {
-    const data = this.data(input, true) as unknown as Prisma.WorkflowUncheckedCreateInput
+    const data = this.data(input, true) as unknown as Record<string, unknown>
     return this.db.$transaction(async tx => {
       const workflow = await tx.workflow.create({ data })
       await this.snapshot(tx, workflow)
@@ -318,16 +318,16 @@ export class WorkflowsController {
       return workflow
     })
   }
-  private async snapshot(tx: Prisma.TransactionClient, row: { id: string; version: string; workflowJson: Prisma.JsonValue; apiWorkflowJson: Prisma.JsonValue; mapping: Prisma.JsonValue; metadata: Prisma.JsonValue }) {
+  private async snapshot(tx: DatabaseService, row: { id: string; version: string; workflowJson: InputJsonValue; apiWorkflowJson: InputJsonValue; mapping: InputJsonValue; metadata: InputJsonValue }) {
     await tx.workflowVersion.create({ data: {
       workflowId: row.id, version: row.version,
-      workflowJson: row.workflowJson ?? Prisma.JsonNull, apiWorkflowJson: row.apiWorkflowJson ?? Prisma.JsonNull,
-      mapping: row.mapping ?? Prisma.JsonNull, metadata: row.metadata ?? Prisma.JsonNull,
+      workflowJson: row.workflowJson ?? JsonNull, apiWorkflowJson: row.apiWorkflowJson ?? JsonNull,
+      mapping: row.mapping ?? JsonNull, metadata: row.metadata ?? JsonNull,
     } })
   }
   @Patch(':id') @RequirePermission('workflows.update')
   async update(@Req() req: R, @Param('id') id: string, @Body() input: unknown) {
-    const data = this.data(input) as Prisma.WorkflowUncheckedUpdateInput
+    const data = this.data(input) as Record<string, unknown>
     return this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM Workflow WHERE id = ${id} FOR UPDATE`
       const previous = await tx.workflow.findUniqueOrThrow({ where: { id } })

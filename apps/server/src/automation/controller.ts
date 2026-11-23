@@ -1,6 +1,6 @@
 import { BadRequestException, Body, ConflictException, Controller, Get, Param, Post, Req } from '@nestjs/common'
 import { createHash, randomUUID } from 'node:crypto'
-import type { Prisma } from '@prisma/client'
+import type { InputJsonValue } from '../database/types'
 import { DatabaseService } from '../database/database.service'
 import { RequirePermission, type RequestUser } from '../common/permissions'
 import { objectBody, text } from '../common/input'
@@ -12,7 +12,7 @@ import { LlmProvider } from '../ai/llm.provider'
 import { defaultConfig, dispatch, emptyState, runFactory, type Connection, type FactoryAdapters, type FactoryConfig, type FactoryState, type Reference } from './engine'
 import { OFFICIAL_PLATFORMS } from './comate'
 
-const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue
+const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as InputJsonValue
 type Request = { user: RequestUser }
 
 export function parseConfig(input: unknown): FactoryConfig {

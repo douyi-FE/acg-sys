@@ -1,5 +1,5 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Param, Patch, Post, Req } from '@nestjs/common'
-import { Prisma } from '@prisma/client'
+import { TransactionIsolationLevel } from '../database/types'
 import { DatabaseService } from '../database/database.service'
 import { GUEST_PERMISSIONS, PERMISSIONS, RequirePermission, RequestUser } from '../common/permissions'
 import { hashPassword, redact, validatePassword } from '../common/security'
@@ -8,7 +8,7 @@ import type { Request } from 'express'
 type R = Request & { user: RequestUser }
 
 // All identity mutations acquire the same row lock, preventing concurrent last-admin removal.
-async function lockIdentity(tx: Prisma.TransactionClient, actor: RequestUser) {
+async function lockIdentity(tx: DatabaseService, actor: RequestUser) {
   await tx.$queryRaw`SELECT id FROM Role WHERE name = 'ADMIN' FOR UPDATE`
   const current = await tx.user.findUnique({ where: { id: actor.id }, include: { role: { include: { permissions: true } } } })
   if (!current?.enabled || !current.role.enabled || current.role.name !== 'ADMIN' ||
@@ -20,7 +20,7 @@ async function lockIdentity(tx: Prisma.TransactionClient, actor: RequestUser) {
 function assertGrant(actor: RequestUser, permissions: string[]) {
   if (permissions.some(p => !actor.permissions.includes(p))) throw new ForbiddenException('不能授予自身未拥有的权限')
 }
-async function audit(tx: Prisma.TransactionClient, userId: string, action: string, targetId: string) {
+async function audit(tx: DatabaseService, userId: string, action: string, targetId: string) {
   await tx.auditLog.create({ data: { userId, action, targetId } })
 }
 
@@ -73,7 +73,7 @@ export class UsersController {
       await tx.refreshSession.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } })
       await audit(tx, req.user.id, 'users.update', id)
       return user
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })
+    }, { isolationLevel: TransactionIsolationLevel })
   }
   @Delete(':id') @RequirePermission('users.delete')
   async remove(@Req() req: R, @Param('id') id: string) {

@@ -48,10 +48,8 @@ async function stop(child) {
 try {
   const webPort = await freePort()
   const backendPort = await freePort()
-  const dbPort = await freePort()
   const env = {
     DEV_WEB_PORT: String(webPort), DEV_BACKEND_PORT: String(backendPort),
-    DATABASE_URL: `mysql://offline:offline@127.0.0.1:${dbPort}/offline`,
     JWT_ACCESS_SECRET: 'development-smoke-only-not-a-real-secret-000000',
     NODE_ENV: 'development', API_PROXY_TARGET: '', VITE_API_MODE: 'real',
   }
@@ -97,13 +95,13 @@ try {
   await waitFor(async () => {
     try { return (await fetch(`${base}/api/health/live`, { signal: AbortSignal.timeout(1000) })).status === 200 } catch { return false }
   }, 'offline backend live')
-  assert.equal((await fetch(`${base}/api/health`)).status, 503)
-  assert.equal((await fetch(`${base}/api/auth/me`)).status, 503)
+  assert.equal((await fetch(`${base}/api/health`)).status, 200)
+  assert.equal((await fetch(`${base}/api/auth/me`)).status, 401)
   await page.goto(`${base}/tasks?devMode=real`)
   await page.getByRole('heading', { name: '应用暂时不可用' }).waitFor()
   await page.getByRole('button', { name: '选择 Mock 演示' }).click()
   await page.locator('.app-shell').waitFor()
-  console.log('PASS actual npm run dev -- --mode real: configurable backend proxy, DB offline 503, no auth bypass, explicit demo switch.')
+  console.log('PASS actual npm run dev -- --mode real: configurable backend proxy, local-file store ready, no auth bypass, explicit demo switch.')
   await stop(real.child)
   children.splice(children.indexOf(real.child), 1)
 
@@ -114,8 +112,8 @@ try {
   await waitFor(async () => {
     try { return (await fetch(`http://127.0.0.1:${productionPort}/api/health/live`)).status === 200 } catch { return false }
   }, 'production offline backend')
-  assert.equal((await fetch(`http://127.0.0.1:${productionPort}/api/auth/me`, { headers: { 'x-dev-mode': 'mock' } })).status, 503)
-  console.log('PASS actual production backend with offline DB: alive, protected API 503 even with mock env/header.')
+  assert.equal((await fetch(`http://127.0.0.1:${productionPort}/api/auth/me`, { headers: { 'x-dev-mode': 'mock' } })).status, 401)
+  console.log('PASS actual production backend: alive, protected API 401 even with mock env/header.')
 
   const previewPort = await freePort()
   launch(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(previewPort), '--strictPort'], {})

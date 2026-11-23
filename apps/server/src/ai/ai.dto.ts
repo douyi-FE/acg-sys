@@ -1,5 +1,5 @@
 import { IsBoolean, IsIn, IsNotEmpty, IsObject, IsOptional, IsString, MaxLength, ValidateIf } from 'class-validator'
-import type { ServiceKind } from '@prisma/client'
+import type { ServiceKind } from '../database/types'
 import type { Request } from 'express'
 
 export interface AuthenticatedRequest extends Request {

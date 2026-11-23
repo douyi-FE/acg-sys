@@ -48,7 +48,8 @@ function exportStats() {
   a.href = url
   a.download = 'factory-statistics.json'
   a.click()
-  URL.revokeObjectURL(url)
+  // Revoking synchronously can cancel the download before the browser reads the blob.
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 </script>
 <template>

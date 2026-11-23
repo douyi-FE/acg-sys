@@ -2,7 +2,6 @@ import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Req } f
 import { DatabaseService } from '../database/database.service'
 import { RequirePermission, RequestUser } from '../common/permissions'
 import { objectBody, text } from '../common/input'
-import type { Prisma } from '@prisma/client'
 
 function imageUrl(value: unknown, field: string): string | null | undefined {
   if (value === undefined || value === null) return value
@@ -16,7 +15,7 @@ function imageUrl(value: unknown, field: string): string | null | undefined {
   throw new BadRequestException(`${field} 必须为有效的 HTTP(S) 图片 URL（最多 2048 字，不含空格或账号密码）`)
 }
 
-export async function ownedSeries(db: Pick<Prisma.TransactionClient, 'contentSeries'>, userId: string, id: unknown) {
+export async function ownedSeries(db: Pick<DatabaseService, 'contentSeries'>, userId: string, id: unknown) {
   const seriesId = text(id, 'seriesId', 191)
   const row = await db.contentSeries.findFirst({ where: { id: seriesId, userId } })
   if (!row) throw new BadRequestException('系列不存在或不属于当前用户')

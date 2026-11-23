@@ -8,9 +8,9 @@ import request from 'supertest'
 import { hashPassword, redact, tokenHash, validatePassword, verifyPassword } from '../apps/server/src/common/security'
 import { assertOwner, objectBody } from '../apps/server/src/common/input'
 import { ApiExceptionFilter, DataInterceptor, securityMiddleware } from '../apps/server/src/common/http'
-import { RequestUser } from '../apps/server/src/common/permissions'
 import { AuthGuard, PermissionGuard } from '../apps/server/src/auth/guards'
-import { AuthController } from '../apps/server/src/auth/auth.controller'
+import { AuthController, ChangePasswordDto, LoginDto, ProfileDto } from '../apps/server/src/auth/auth.controller'
+import type { RequestUser } from '../apps/server/src/common/permissions'
 import { RolesController, UsersController } from '../apps/server/src/admin/admin.controllers'
 import { DatabaseModule, DatabaseService } from '../apps/server/src/database/database.service'
 
@@ -83,10 +83,13 @@ describe('server security boundaries (no external services)', () => {
   })
 })
 
-// Opt-in real MySQL integration. A dedicated *_test database is mandatory.
-const testUrl = process.env.TEST_DATABASE_URL
-const integration = testUrl ? describe : describe.skip
-integration('real Nest HTTP + MySQL authentication and RBAC', () => {
+// File-store integration: runs against an isolated temporary storage dir.
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+const integration = describe
+let storeDir: string
+integration('file-backed Nest HTTP authentication and RBAC', () => {
   let app: Awaited<ReturnType<typeof NestFactory.create>>
   let db: DatabaseService
   let adminId: string; let guestId: string; let adminRoleId: string; let guestRoleId: string
@@ -96,15 +99,20 @@ integration('real Nest HTTP + MySQL authentication and RBAC', () => {
   const replacement = randomBytes(24).toString('base64url')
   const origin = 'http://localhost:5173'
   beforeAll(async () => {
-    const url = new URL(testUrl!)
-    if (!url.pathname.endsWith('_test')) throw new Error('TEST_DATABASE_URL must reference a dedicated *_test database')
-    process.env.DATABASE_URL = testUrl
+    storeDir = mkdtempSync(join(tmpdir(), 'acg-auth-test-'))
+    process.env.STORAGE_PATH = storeDir
+    // DatabaseService is constructed at module/DI time; each new instance reads STORAGE_PATH.
     // Vitest/esbuild does not emit design:paramtypes; production tsc does.
     Reflect.defineMetadata('design:paramtypes', [DatabaseService, JwtService], AuthController)
     Reflect.defineMetadata('design:paramtypes', [DatabaseService], UsersController)
     Reflect.defineMetadata('design:paramtypes', [DatabaseService], RolesController)
     Reflect.defineMetadata('design:paramtypes', [Reflector, DatabaseService, JwtService], AuthGuard)
     Reflect.defineMetadata('design:paramtypes', [Reflector], PermissionGuard)
+    // DTO @Body() validation needs method param types; esbuild does not emit these.
+    // Nest reads method paramtypes via Reflect.getMetadata(PARAMTYPES_METADATA, prototype, methodName).
+    Reflect.defineMetadata('design:paramtypes', [LoginDto], AuthController.prototype, 'login')
+    Reflect.defineMetadata('design:paramtypes', [Object, ChangePasswordDto, Object], AuthController.prototype, 'change')
+    Reflect.defineMetadata('design:paramtypes', [Object, ProfileDto], AuthController.prototype, 'profile')
     @Module({
       imports: [DatabaseModule, JwtModule.register({ secret: randomBytes(48).toString('hex') })],
       controllers: [AuthController, UsersController, RolesController],
@@ -135,6 +143,7 @@ integration('real Nest HTTP + MySQL authentication and RBAC', () => {
       if (guestRoleId) await db.role.delete({ where: { id: guestRoleId } })
     }
     if (app) await app.close()
+    if (storeDir) rmSync(storeDir, { recursive: true, force: true })
   })
   it('authenticates, returns no password hash, and sets HttpOnly cookie', async () => {
     const result = await request(app.getHttpServer()).post('/api/auth/login').set('Origin', origin).send({ username: `${prefix}_admin`, password }).expect(201)

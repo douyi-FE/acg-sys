@@ -89,8 +89,11 @@ function normalizedConfig(value: FactoryConfig): FactoryConfig {
     comate: { ...defaultConfig().comate!, ...value.comate, platforms: Array.isArray(value.comate?.platforms) ? [...value.comate.platforms] : [...defaultConfig().comate!.platforms] },
   }
 }
-function openConfig() {
-  if (busy.value || !auth.can('tasks.update')) return
+// Real mode: until the saved config has been read, the form only holds local defaults.
+// Saving them would silently replace the real config, so saving stays blocked until then.
+const configLoaded = ref(isMockMode)
+const unreadConfig = '尚未读取到已保存的配置。请点击“刷新运行结果”重试；读取成功前不能保存，以免覆盖现有配置。'
+function resetDraft() {
   draft.value = normalizedConfig(JSON.parse(JSON.stringify(config.value)))
   fields.value = {}
   demoNotice.value = ''
@@ -101,7 +104,11 @@ function openConfig() {
   comateChoices.value = draft.value.comate?.modelId ? [{ id: draft.value.comate.modelId, name: draft.value.comate.modelId }] : []
   draftSources.value = sources.value
   draftTargets.value = targets.value
-  error.value = ''
+}
+function openConfig() {
+  if (busy.value || !auth.can('tasks.update')) return
+  resetDraft()
+  error.value = configLoaded.value ? '' : unreadConfig
   configOpen.value = true
 }
 defineExpose({ openConfig, locked })
@@ -186,11 +193,18 @@ async function load() {
     const data = await refreshStatus()
     config.value = normalizedConfig(data.config)
     if (data.busy) notice.value = '后端执行中或中断待核对；请刷新查看，勿重复启动。'
-    models.value = await serverRequest<{ id: string; name: string }[]>('/models')
   }
+  // Sync before requesting the model list: a failure there must not leave the saved sources/targets empty.
   sources.value = JSON.stringify(config.value.sources, null, 2)
   targets.value = JSON.stringify(config.value.targets, null, 2)
   index.replace({ state: state.value, series: series.value })
+  if (isMockMode) return
+  if (!configLoaded.value) {
+    configLoaded.value = true
+    // The drawer was opened on local defaults; show the config that was just read.
+    if (configOpen.value) resetDraft()
+  }
+  models.value = await serverRequest<{ id: string; name: string }[]>('/models')
 }
 async function act(action: () => Promise<void>) {
   if (busy.value) return
@@ -202,6 +216,11 @@ async function save() {
   fields.value = {}
   footerError.value = ''
   footerSuccess.value = ''
+  if (!configLoaded.value) {
+    footerError.value = unreadConfig
+    message.error('尚未读取到已保存的配置，本次未保存')
+    return
+  }
   const sourcesValid = draft.value.engine === 'http' ? (sourceEditor.value?.validate() ?? true) : true
   const targetsValid = targetEditor.value?.validate() ?? true
   if (!sourcesValid || !targetsValid) {
@@ -280,6 +299,7 @@ async function policy(requireHumanReview: boolean) {
     await load()
   }
   confirmation.value = ''
+  message.success(requireHumanReview ? '已启用该系列的文章人工审核' : '已关闭该系列的文章人工审核，仅影响之后生成的文章')
 }
 async function createSeries() {
   fields.value = {}
@@ -293,6 +313,8 @@ async function createSeries() {
     const row = await serverRequest<Series>('/series', 'POST', { name: customName.value, description: customDescription.value, style: '事实与推断分开，保留引用' })
     await load(); draft.value.seriesId = row.id
   }
+  customName.value = ''; customDescription.value = ''
+  message.success('系列已创建并选入“自定义系列”，保存自动化配置后生效')
 }
 function demoConfig() {
   fields.value = {}

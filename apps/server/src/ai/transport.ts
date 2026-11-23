@@ -17,7 +17,9 @@ export function classify(error: unknown): string {
   return 'PROVIDER_ERROR'
 }
 export function validateBaseUrl(base: string, allow = process.env.ALLOWED_AI_HOSTS ?? ''): URL {
-  const url = new URL(base)
+  let url: URL
+  // Malformed input is a client error; an uncaught TypeError would surface as HTTP 500.
+  try { url = new URL(base) } catch { throw new AiError('INVALID_BASE_URL') }
   // Exact host[:port] entries only. No wildcard/suffix matching.
   const allowed = allow.split(',').map(x => x.trim().toLowerCase()).filter(Boolean)
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash ||

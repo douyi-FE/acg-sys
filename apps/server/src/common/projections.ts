@@ -1,4 +1,4 @@
-import type { Asset, Task, Workflow } from '@prisma/client'
+import type { Asset, Task, Workflow } from '../database/types'
 import type { RequestUser } from './permissions'
 
 export function taskProjection(user: RequestUser, row: Task): Task {

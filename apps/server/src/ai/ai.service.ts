@@ -8,16 +8,16 @@ import { randomUUID } from 'node:crypto'
 import { join, resolve, basename, relative, isAbsolute, sep } from 'node:path'
 import { creationPrompt, LlmProvider } from './llm.provider'
 import { aggregateQuality, dimensions, parseQuality } from './quality'
-import { Prisma, type AIService, type Execution, type ServiceKind } from '@prisma/client'
+import { DbNull, type AIService, type Execution, type InputJsonObject, type ServiceKind } from '../database/types'
 import type { GenerateDto, UpdateServiceDto } from './ai.dto'
 
 type User = { id: string; role?: string; permissions?: string[] }
 const admin = (u: User) => u.role === 'ADMIN'
 const owner = (u: User, row: { userId: string }, resource: 'tasks' | 'executions' | 'assets') =>
   row.userId === u.id || u.permissions?.includes(`${resource}.manage`) === true
-const json = (v: unknown): Prisma.InputJsonObject => JSON.parse(JSON.stringify(v ?? {}))
+const json = (v: unknown): InputJsonObject => JSON.parse(JSON.stringify(v ?? {}))
 type Job = Execution & { service: AIService }
-type State = { status: string; progress?: number; startedAt?: Date; finishedAt?: Date; error?: { code: string; retrySafe?: boolean }; output?: Prisma.InputJsonObject }
+type State = { status: string; progress?: number; startedAt?: Date; finishedAt?: Date; error?: { code: string; retrySafe?: boolean }; output?: InputJsonObject }
 type SubmitInput = { serviceId: string; taskId?: string; workflowId?: string; workflowVersion?: string; modelId?: string; input?: unknown }
 type RemoteFile = { nodeId: string; filename: string; subfolder: string; type: string }
 
@@ -144,7 +144,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
         const files = this.outputFiles(entry)
         if (!files.length) throw new AiError('NO_MEDIA_OUTPUT')
         if (await this.isCancelled(e.id)) throw new AiError('CANCELLED')
-        const assets = []
+        const assets: { id: string; url: string }[] = []
         for (const f of files) assets.push(await this.archive(e, f, controller.signal))
         if (await this.isCancelled(e.id)) throw new AiError('CANCELLED')
         await this.setState(e, { status: 'SUCCESS', progress: 100, output: { assets, archiveStatus: 'SAVED' }, finishedAt: new Date() })
@@ -219,11 +219,11 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
     if (create || input.baseUrl !== undefined) validateBaseUrl(input.baseUrl ?? '')
     if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw new AiError('INVALID_ENABLED')
     if (input.secret !== undefined && (typeof input.secret !== 'string' || input.secret.length > 8192)) throw new AiError('INVALID_SECRET')
-    return { ...(input.name === undefined ? {} : { name: input.name }), ...(create ? { kind: input.kind as ServiceKind } : {}),
+    return { ...(input.name === undefined ? {} : { name: input.name }), ...(create ? { kind: input.kind as unknown as ServiceKind } : {}),
       ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }), ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
       ...(input.secret === undefined ? {} : { secretEncrypted: input.secret ? encryptSecret(input.secret) : null }) }
   }
-  async createService(u: User, input: UpdateServiceDto & { name: string; baseUrl: string; kind: string }) { if (!admin(u)) throw new AiError('FORBIDDEN'); return this.db.aIService.create({ data: { ...this.serviceData(input, true), name: input.name, baseUrl: input.baseUrl, kind: input.kind as ServiceKind }, select: { id: true, name: true, kind: true, baseUrl: true, enabled: true, health: true } }) }
+  async createService(u: User, input: UpdateServiceDto & { name: string; baseUrl: string; kind: string }) { if (!admin(u)) throw new AiError('FORBIDDEN'); return this.db.aIService.create({ data: { ...this.serviceData(input, true), name: input.name, baseUrl: input.baseUrl, kind: input.kind as unknown as ServiceKind }, select: { id: true, name: true, kind: true, baseUrl: true, enabled: true, health: true } }) }
   private async findService(id: string, group?: 'COMFYUI' | 'LLM') {
     const s = await this.db.aIService.findUnique({ where: { id } })
     if (!s || (group && (s.kind === 'COMFYUI') !== (group === 'COMFYUI'))) throw new AiError('NOT_FOUND')
@@ -282,7 +282,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
     names = [...new Set(names)].slice(0, 5000)
     const models = await this.db.$transaction(async tx => {
       await tx.aIModel.updateMany({ where: { serviceId: id }, data: { enabled: false } })
-      const result = []
+      const result: Record<string, unknown>[] = []
       for (const remoteId of names) result.push(await tx.aIModel.upsert({
         where: { serviceId_remoteId: { serviceId: id, remoteId } },
         create: { serviceId: id, remoteId, name: remoteId, metadata: { discovered: true } },
@@ -323,7 +323,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
         return stage
       }) : []
       await tx.task.update({ where: { id: taskId }, data: { previousScript: task.script, script, shots: json(shots),
-        stages: json(stages), quality: Prisma.DbNull, approved: false } })
+        stages: json(stages), quality: DbNull, approved: false } })
       await tx.auditLog.create({ data: { userId: u.id, action: 'tasks.quality.content', targetId: taskId } })
       return { saved: true }
     })
@@ -353,7 +353,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
     const content = key === 'STORYBOARD' ? JSON.stringify(task.shots) : task.script
     if (!task.script.trim() || (key === 'STORYBOARD' && (!Array.isArray(task.shots) || !task.shots.length)))
       throw new AiError('STAGE_CONTENT_NOT_SAVED')
-    const reviews = []
+    const reviews: { modelId: string; score: number; threshold: number; passed: boolean; criteria: { name: string; score: number; passed: boolean; reason: string }[]; suggestions: string[]; source: string; evaluatedAt: string }[] = []
     try {
     for (const id of ids) {
     const model = await this.db.aIModel.findUnique({ where: { id }, include: { service: true } })
@@ -372,7 +372,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
         const next = { ...s }; delete next.quality; delete next.score; return next
       }) : []
       await this.db.task.updateMany({ where: { id: taskId, updatedAt: task.updatedAt },
-        data: { stages: json(stages), approved: false, ...(key === 'ARTICLE_REVIEW' ? { quality: Prisma.DbNull } : {}) } })
+        data: { stages: json(stages), approved: false, ...(key === 'ARTICLE_REVIEW' ? { quality: DbNull } : {}) } })
       throw error
     }
     const quality = aggregateQuality(reviews, gate.threshold, names)
@@ -449,7 +449,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
         throw new AiError('TASK_ALREADY_ACTIVE')
       if (feedback.length) await tx.reviewFeedback.updateMany({ where: { id: { in: feedback.map(row => row.id) } }, data: { appliedCount: { increment: 1 } } })
       if (task) await tx.task.update({ where: { id: task.id }, data: { approved: false, status: 'QUEUED', error: null,
-        quality: Prisma.DbNull,
+        quality: DbNull,
         stages: json(Array.isArray(task.stages) ? (task.stages as unknown[]).filter(record).map(s => {
           const stage = { ...s }; delete stage.quality; delete stage.score; return stage
         }) : []),

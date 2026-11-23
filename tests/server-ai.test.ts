@@ -6,7 +6,6 @@ import type { DatabaseService } from '../apps/server/src/database/database.servi
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Prisma } from '@prisma/client'
 
 type Row = Record<string, unknown> & { id: string; status: string }
 function database(kind: 'COMFYUI' | 'OPENAI') {
@@ -159,7 +158,7 @@ describe('server AI fake HTTP integration (no GPU/device)', () => {
         const result = await ai.generate({ id: 'u' }, { serviceId: 's', modelId: 'm', prompt: 'test' }, undefined, delta)
         expect(result.status).toBe('SUCCESS')
         expect(delta).toHaveBeenCalledWith('hello')
-        expect((result.output as Prisma.JsonObject).archiveStatus).toBe('SAVED')
+        expect((result.output as { archiveStatus: string }).archiveStatus).toBe('SAVED')
       }
       expect(state.assets).toHaveLength(1)
       expect(await readFile(String(state.assets[0].storagePath), 'utf8')).toBe(kind === 'COMFYUI' ? 'media-bytes' : 'hello')
@@ -181,6 +180,9 @@ describe('server AI security and workflow contracts', () => {
     expect(() => validateBaseUrl('http://comfy.internal.evil:8188', 'comfy.internal:8188')).toThrow(AiError)
     expect(() => validateBaseUrl('http://user:pass@comfy.internal:8188', 'comfy.internal:8188')).toThrow()
     expect(() => validateBaseUrl('http://comfy.internal:8188/?token=x', 'comfy.internal:8188')).toThrow()
+    // Malformed input must be a client error (AiError → 400), not a TypeError that becomes HTTP 500.
+    expect(() => validateBaseUrl('not a url', 'comfy.internal:8188')).toThrow(AiError)
+    expect(() => validateBaseUrl('', 'comfy.internal:8188')).toThrow('INVALID_BASE_URL')
   })
   it('uses redirect error and never exposes bearer in a request error', async () => {
     const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))

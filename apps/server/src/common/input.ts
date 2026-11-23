@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common'
-import { Prisma } from '@prisma/client'
+import type { InputJsonValue } from '../database/types'
 import { RequestUser } from './permissions'
 
 export function objectBody(body: unknown, allowed: readonly string[]): Record<string, unknown> {
@@ -20,7 +20,7 @@ export function number(value: unknown, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) throw new BadRequestException('数值超出范围')
   return value
 }
-export function json(value: unknown): Prisma.InputJsonValue {
+export function json(value: unknown): InputJsonValue {
   if (value === null || value === undefined || typeof value === 'function') throw new BadRequestException('JSON 不可为空')
   try {
     const encoded = JSON.stringify(value)
