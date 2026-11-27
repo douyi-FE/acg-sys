@@ -12,10 +12,11 @@ const known: MetadataCapability[] = [
   { provider: 'ComfyUI', workflowKinds: ['image', 'video', 'audio'] },
   { provider: 'OPENAI', workflowKinds: ['text'] },
   { provider: 'OLLAMA', workflowKinds: ['text'] },
+  { provider: 'LOCOMODEL', workflowKinds: ['text'] },
 ]
 export function providerLabel(provider: string): string {
   return ({ Mock: 'Mock 模拟服务', ComfyUI: 'ComfyUI引擎', COMFYUI: 'ComfyUI引擎',
-    OPENAI: 'OpenAI 兼容文本服务', OLLAMA: 'Ollama 文本服务' })[provider] ?? provider
+    OPENAI: 'OpenAI 兼容文本服务', OLLAMA: 'Ollama 文本服务', LOCOMODEL: 'LocModel 文本服务（WebSocket）' })[provider] ?? provider
 }
 /** Infer output kind only for display/validation; never rewrite persisted metadata. */
 export function inferKind(type: string): WorkflowKind | undefined {

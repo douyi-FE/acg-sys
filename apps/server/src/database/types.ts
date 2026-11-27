@@ -13,7 +13,7 @@ export interface TransactionClient {
 }
 export type TransactionIsolationLevel = object
 export const TransactionIsolationLevel = {} as const
-export type ServiceKind = 'COMFYUI' | 'OPENAI' | 'OLLAMA'
+export type ServiceKind = 'COMFYUI' | 'OPENAI' | 'OLLAMA' | 'LOCOMODEL'
 export interface Asset { id: string; userId: string; storagePath?: string | null; [key: string]: unknown }
 export interface Task { id: string; userId: string; title: string; kind: string; status: string; progress: number; stageIndex: number; stages: unknown[]; request: Record<string, unknown>; script: string; previousScript: string; characters: unknown[]; shots: unknown[]; logs: unknown[]; retries: number; approved: boolean; error?: string | null; isPublic: boolean; createdAt: Date; updatedAt: Date; [key: string]: unknown }
 export interface Workflow { id: string; version: string; status: string; workflowJson?: Json | null; apiWorkflowJson?: Json | null; mapping?: Json | null; metadata?: Json | null; createdAt: Date; updatedAt: Date; [key: string]: unknown }

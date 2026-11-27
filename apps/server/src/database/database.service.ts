@@ -89,9 +89,18 @@ function matches(row: Row, where?: Where): boolean {
       else if ('gt' in op) { if (!((actual as any) > (op as any).gt)) return false; }
       else if ('gte' in op) { if (!((actual as any) >= (op as any).gte)) return false; }
       else {
-        // Prisma composite unique key (e.g. roleId_permissionId): compare each part.
+        // Prisma composite unique key (e.g. roleId_permissionId): a row is a
+        // candidate only when it carries every part field; then all must match.
         const parts = key.split('_')
-        if (parts.length > 1 && parts.every(part => row[part] === op[part])) continue
+        if (parts.length > 1) {
+          if (!parts.every(part => part in row)) continue
+          if (!parts.every(part => row[part] === (op as Record<string, unknown>)[part])) return false
+          continue
+        }
+        // Relation-level filter (e.g. `service: { enabled: true }`): a single-table
+        // shim cannot join; be permissive and let include/select resolve relations
+        // rather than silently dropping every row.
+        if (actual === undefined || actual === null || typeof actual !== 'object') continue
         return false
       }
       continue
@@ -144,6 +153,7 @@ const DEFAULTS: Record<string, Record<string, unknown>> = {
   reviewFeedback: { status: 'open', appliedCount: 0 },
   aIService: { enabled: true },
   aIModel: { enabled: true },
+  execution: { status: 'QUEUED' },
   workflow: { status: 'DRAFT', version: '1' },
   asset: { isPublic: false },
   pipeline: { enabled: true, version: '1' },

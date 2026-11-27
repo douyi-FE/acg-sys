@@ -52,7 +52,7 @@ onMounted(() => perform(load))
   <div class="page-stack">
     <PageHeader title="AI 服务配置" :description="isMockMode ? 'Mock 服务示例；不探测真实服务，刷新重置。请勿输入真实密钥。' : '所有探测、模型发现与调用均由后端完成；密钥不保存到浏览器。'" />
     <a-alert v-if="error" type="error" :message="error" />
-    <a-alert type="info" message="Ollama 地址填服务根地址（不追加 /api）：探活/发现用 /api/tags，文字用 /api/chat；模型需支持 completion（/api/show 验证）。OpenAI 兼容地址通常包含 /v1。ComfyUI 填根地址，探活 /system_stats、发现节点 /object_info，视频需导入 API 工作流及映射。图片生成与视觉评审不能由普通文字模型替代。" />
+    <a-alert type="info" message="Ollama 地址填服务根地址（不追加 /api）：探活/发现用 /api/tags，文字用 /api/chat；模型需支持 completion（/api/show 验证）。OpenAI 兼容地址通常包含 /v1。ComfyUI 填根地址，探活 /system_stats、发现节点 /object_info，视频需导入 API 工作流及映射。LocModel 填服务根地址：文字生成走 WebSocket {root}/ws，探活即 WebSocket 握手，模型发现在 /models 返回 {data:[{id,name}]} 或字符串数组；图片生成与视觉评审不能由普通文字模型替代。" />
     <div><a-button :loading="busy" @click="perform(load)">刷新</a-button><a-button v-if="auth.can('providers.create')" @click="edit()">新增服务</a-button></div>
     <div class="service-cards">
       <article v-for="row in services" :key="row.id" class="panel">
@@ -70,7 +70,7 @@ onMounted(() => perform(load))
       <a-alert v-if="error" type="error" :message="error" />
       <form @submit.prevent="save">
         <label v-field="textField(form.name, '名称', 200)">名称<a-input v-model:value="form.name" /></label>
-        <label>类型<a-select v-model:value="form.kind" :disabled="!!id" :options="(['OPENAI', 'OLLAMA', 'COMFYUI'] as string[]).map((value: string) => ({ value, label: value }))" /></label>
+        <label>类型<a-select v-model:value="form.kind" :disabled="!!id" :options="(['OPENAI', 'OLLAMA', 'LOCOMODEL', 'COMFYUI'] as string[]).map((value: string) => ({ value, label: value }))" /></label>
         <label v-field="textField(form.baseUrl, '后端连接地址', 2048) || endpoint(form.baseUrl)">后端连接地址<a-input v-model:value="form.baseUrl" /></label>
         <label v-field="textField(form.secret, '密钥', 8192, true)">密钥（留空保留）<a-input-password v-model:value="form.secret" autocomplete="off" /></label>
         <a-checkbox v-model:checked="form.enabled">启用</a-checkbox>

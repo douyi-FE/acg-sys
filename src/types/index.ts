@@ -147,7 +147,7 @@ export interface StageExecution { id: string; taskId: string; pipelineId: string
 export interface ProductionTrace { id: string; taskId: string; pipelineId: string; stageId: string; executionId: string; provider: ProviderKind; status: ExecutionStatus; attempt: number; startedAt: string; finishedAt?: string; error?: ExecutionError }
 export interface ProviderRegistration { provider: ProviderKind; workflowKinds: WorkflowKind[] }
 // Workspace metadata includes server services, unlike the local stage executor registry.
-export interface WorkspaceProviderRegistration { provider: ProviderKind | 'COMFYUI' | 'OPENAI' | 'OLLAMA'; workflowKinds: WorkflowKind[] }
+export interface WorkspaceProviderRegistration { provider: ProviderKind | 'COMFYUI' | 'OPENAI' | 'OLLAMA' | 'LOCOMODEL'; workflowKinds: WorkflowKind[] }
 export interface QualityGateConfig { stageId: string; threshold: number; criteria?: string[]; enabled?: boolean }
 export interface ComfyUIHealth { status: 'unknown' | 'healthy' | 'unhealthy'; checkedAt: string; simulated: boolean; message: string }
 export interface ComfyUIInstance { id: string; name: string; baseUrl: string; enabled: boolean; connected: boolean; health: ComfyUIHealth }

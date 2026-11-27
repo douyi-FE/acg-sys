@@ -22,7 +22,8 @@ export function validateBaseUrl(base: string, allow = process.env.ALLOWED_AI_HOS
   try { url = new URL(base) } catch { throw new AiError('INVALID_BASE_URL') }
   // Exact host[:port] entries only. No wildcard/suffix matching.
   const allowed = allow.split(',').map(x => x.trim().toLowerCase()).filter(Boolean)
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
+  // ws/wss are accepted for WebSocket providers (LocModel) but never served over them.
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
     !allowed.includes(url.host.toLowerCase())) throw new AiError('HOST_NOT_ALLOWED')
   return url
 }

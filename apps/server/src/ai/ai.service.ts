@@ -7,6 +7,7 @@ import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join, resolve, basename, relative, isAbsolute, sep } from 'node:path'
 import { creationPrompt, LlmProvider } from './llm.provider'
+import { LocModelProvider, httpEndpoint } from './locmodel.provider'
 import { aggregateQuality, dimensions, parseQuality } from './quality'
 import { DbNull, type AIService, type Execution, type InputJsonObject, type ServiceKind } from '../database/types'
 import type { GenerateDto, UpdateServiceDto } from './ai.dto'
@@ -195,7 +196,9 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
   private async llm(e: Job, controller: AbortController) {
     const model = e.modelId ? await this.db.aIModel.findUnique({ where: { id: e.modelId } }) : null
     if (!model?.enabled || model.serviceId !== e.serviceId) throw new AiError('MODEL_MUST_BE_DISCOVERED')
-    const output = await new LlmProvider(this.transport).generate(e.service, model.remoteId, e.input, controller.signal, this.streams.get(e.id))
+    const output = e.service.kind === 'LOCOMODEL'
+      ? await new LocModelProvider().generate(e.service, model.remoteId, e.input, controller.signal, this.streams.get(e.id))
+      : await new LlmProvider(this.transport).generate(e.service, model.remoteId, e.input, controller.signal, this.streams.get(e.id))
     const root = this.assetRoot()
     await mkdir(root, { recursive: true })
     const target = join(root, randomUUID())
@@ -212,10 +215,10 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
     return resolve(process.env.AI_ASSET_ROOT ?? join(process.env.STORAGE_PATH ?? './storage', 'assets'))
   }
 
-  listServices(group: 'COMFYUI' | 'LLM') { return this.db.aIService.findMany({ where: { kind: group === 'COMFYUI' ? 'COMFYUI' : { in: ['OPENAI', 'OLLAMA'] } }, select: { id: true, name: true, kind: true, baseUrl: true, enabled: true, health: true } }) }
+  listServices(group: 'COMFYUI' | 'LLM') { return this.db.aIService.findMany({ where: { kind: group === 'COMFYUI' ? 'COMFYUI' : { in: ['OPENAI', 'OLLAMA', 'LOCOMODEL'] } }, select: { id: true, name: true, kind: true, baseUrl: true, enabled: true, health: true } }) }
   private serviceData(input: UpdateServiceDto & { kind?: string }, create: boolean) {
     if ((create || input.name !== undefined) && (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 200)) throw new AiError('INVALID_NAME')
-    if (create && !['COMFYUI', 'OPENAI', 'OLLAMA'].includes(input.kind ?? '')) throw new AiError('INVALID_KIND')
+    if (create && !['COMFYUI', 'OPENAI', 'OLLAMA', 'LOCOMODEL'].includes(input.kind ?? '')) throw new AiError('INVALID_KIND')
     if (create || input.baseUrl !== undefined) validateBaseUrl(input.baseUrl ?? '')
     if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw new AiError('INVALID_ENABLED')
     if (input.secret !== undefined && (typeof input.secret !== 'string' || input.secret.length > 8192)) throw new AiError('INVALID_SECRET')
@@ -245,10 +248,15 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
     if (!admin(u) || !u.permissions?.includes('providers.update')) throw new AiError('FORBIDDEN')
     const s = await this.findService(id, group)
     try {
-      const data = await this.transport.request(s, s.kind === 'COMFYUI' ? '/system_stats' : s.kind === 'OLLAMA' ? '/api/tags' : '/models')
+      const data: unknown = s.kind === 'LOCOMODEL'
+        ? await new LocModelProvider().probe(s)
+        : await this.transport.request(s, s.kind === 'COMFYUI' ? '/system_stats' : s.kind === 'OLLAMA' ? '/api/tags' : '/models')
+      const row = record(data) ? data : null
       if (s.kind === 'COMFYUI'
-        ? !record(data.system) || !Array.isArray(data.devices)
-        : !Array.isArray(s.kind === 'OLLAMA' ? data.models : data.data)) throw new AiError('INVALID_PROVIDER_RESPONSE')
+        ? !row?.system || !Array.isArray(row?.devices)
+        : s.kind === 'LOCOMODEL'
+          ? row?.ok !== true
+          : !Array.isArray(s.kind === 'OLLAMA' ? row?.models : row?.data)) throw new AiError('INVALID_PROVIDER_RESPONSE')
       const health = { ok: true, checkedAt: new Date().toISOString() }
       await this.db.aIService.update({ where: { id }, data: { health } })
       return health
@@ -261,7 +269,9 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
   async syncModels(u: User, id: string, group: 'COMFYUI' | 'LLM') {
     if (!admin(u) || !u.permissions?.includes('providers.update')) throw new AiError('FORBIDDEN')
     const s = await this.findService(id, group)
-    const data = await this.transport.request(s, s.kind === 'COMFYUI' ? '/object_info' : s.kind === 'OLLAMA' ? '/api/tags' : '/models')
+    const data = s.kind === 'LOCOMODEL'
+      ? await this.transport.request(s, `${httpEndpoint(s.baseUrl).pathname.replace(/\/$/, '') || ''}/models`, { timeout: 10_000 })
+      : await this.transport.request(s, s.kind === 'COMFYUI' ? '/object_info' : s.kind === 'OLLAMA' ? '/api/tags' : '/models')
     if (!record(data)) throw new AiError('INVALID_MODEL_DISCOVERY')
     let names: string[]
     if (s.kind === 'COMFYUI') {
@@ -274,6 +284,18 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
         }
       }
       names = [...found]
+    } else if (s.kind === 'LOCOMODEL') {
+      // Contract: GET {base}/models -> array of {id,name} ids/names, or {data:[...]}.
+      const list = Array.isArray(data) ? data : Array.isArray(data.data) ? data.data : Array.isArray(data.models) ? data.models : undefined
+      if (!list) throw new AiError('INVALID_MODEL_DISCOVERY')
+      names = []
+      for (const m of list) {
+        if (typeof m === 'string') { if (m.trim()) names.push(m.trim()) }
+        else if (record(m)) {
+          const value = typeof m.id === 'string' ? m.id : typeof m.model === 'string' ? m.model : typeof m.name === 'string' ? m.name : undefined
+          if (typeof value === 'string' && value.trim() && !names.includes(value.trim())) names.push(value.trim())
+        }
+      }
     } else {
       const list = s.kind === 'OLLAMA' ? data.models : data.data
       if (!Array.isArray(list)) throw new AiError('INVALID_MODEL_DISCOVERY')
@@ -304,7 +326,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
       provider: 'COMFYUI', type: typeof input.type === 'string' ? input.type : 'image', instanceId: serviceId, status: 'DRAFT',
       apiWorkflowJson: input.apiWorkflowJson ? json(input.apiWorkflowJson) : undefined, workflowJson: input.workflowJson ? json(input.workflowJson) : undefined, mapping: json(input.mapping ?? {}), version: '1' } })
   }
-  listModels() { return this.db.aIModel.findMany({ where: { enabled: true, service: { enabled: true, kind: { in: ['OPENAI', 'OLLAMA'] } } }, select: { id: true, serviceId: true, remoteId: true, name: true, enabled: true, metadata: true } }) }
+  listModels() { return this.db.aIModel.findMany({ where: { enabled: true, service: { enabled: true, kind: { in: ['OPENAI', 'OLLAMA', 'LOCOMODEL'] } } }, select: { id: true, serviceId: true, remoteId: true, name: true, enabled: true, metadata: true } }) }
   async saveQualityContent(u: User, taskId: string, input: unknown) {
     if (!record(input) || typeof input.script !== 'string' || !input.script.trim() || input.script.length > 60000 ||
       !Array.isArray(input.shots) || input.shots.length > 100 || !isJson(input.shots) || JSON.stringify(input.shots).length > 60000 ||

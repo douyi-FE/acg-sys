@@ -13,7 +13,7 @@ export class CreateInstanceDto {
   @ValidateIf((_object, value: unknown) => value !== undefined) @IsString() @MaxLength(8192) secret?: string
 }
 export class CreateLlmServiceDto extends CreateInstanceDto {
-  @IsIn(['OPENAI', 'OLLAMA']) kind!: Extract<ServiceKind, 'OPENAI' | 'OLLAMA'>
+  @IsIn(['OPENAI', 'OLLAMA', 'LOCOMODEL']) kind!: Extract<ServiceKind, 'OPENAI' | 'OLLAMA' | 'LOCOMODEL'>
 }
 export class UpdateServiceDto {
   @ValidateIf((_object, value: unknown) => value !== undefined) @IsString() @IsNotEmpty() @MaxLength(200) name?: string

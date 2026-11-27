@@ -9,6 +9,7 @@ import { AiTransport, decryptSecret, readBounded, validateBaseUrl } from '../ai/
 import { StrataAgent, strataBase } from './strata'
 import { ComateEngine } from './comate'
 import { LlmProvider } from '../ai/llm.provider'
+import { LocModelProvider } from '../ai/locmodel.provider'
 import { defaultConfig, dispatch, emptyState, runFactory, type Connection, type FactoryAdapters, type FactoryConfig, type FactoryState, type Reference } from './engine'
 import { OFFICIAL_PLATFORMS } from './comate'
 
@@ -169,6 +170,10 @@ export class FactoryAutomationController {
     if (!response.ok) throw new Error(`接入 HTTP ${response.status}`)
     return JSON.parse((await readBounded(response, 1024 * 1024)).toString('utf8')) as unknown
   }
+  private articleResult(result: unknown) {
+    if (!record(result)) throw new Error('AI JSON 格式无效')
+    return { title: text(result.title, 'title', 500), body: text(result.body, 'body', 60000), seriesName: text(result.seriesName, 'seriesName', 100) }
+  }
   private adapters(userId: string, token: string): FactoryAdapters {
     return {
       id: randomUUID,
@@ -202,14 +207,17 @@ export class FactoryAutomationController {
       generate: async (modelId, prompt) => {
         const model = await this.db.aIModel.findUnique({ where: { id: modelId }, include: { service: true } })
         if (!model?.enabled || !model.service.enabled || model.service.kind === 'COMFYUI') throw new Error('NOT_CONFIGURED: 可用文字模型')
+        if (model.service.kind === 'LOCOMODEL') {
+          const { result } = await new LocModelProvider().generate(model.service, model.remoteId, { prompt, mode: 'json' }, AbortSignal.timeout(180000))
+          return this.articleResult(result)
+        }
         const transport = new AiTransport()
         if (model.service.kind === 'OLLAMA') {
           const info = await transport.request(model.service, '/api/show', { body: { model: model.remoteId } })
           if (!Array.isArray(info.capabilities) || !info.capabilities.includes('completion')) throw new Error('TEXT_COMPLETION_CAPABILITY_REQUIRED')
         }
         const { result } = await new LlmProvider(transport).generate(model.service, model.remoteId, { prompt, mode: 'json' }, AbortSignal.timeout(180000))
-        if (!record(result)) throw new Error('AI JSON 格式无效')
-        return { title: text(result.title, 'title', 500), body: text(result.body, 'body', 60000), seriesName: text(result.seriesName, 'seriesName', 100) }
+        return this.articleResult(result)
       },
       publish: async (target, article, key) => {
         const receipt = await this.http(userId, target, {

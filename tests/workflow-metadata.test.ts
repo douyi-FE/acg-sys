@@ -33,14 +33,16 @@ describe('workflow metadata choices without executor enum casts', () => {
         { provider: 'COMFYUI', workflowKinds: ['image', 'text'] },
         { provider: 'OPENAI', workflowKinds: ['text', 'vision', 'embedding'] },
         { provider: 'OLLAMA', workflowKinds: ['text'] },
+        { provider: 'LOCOMODEL', workflowKinds: ['text'] },
       ]),
     ).toEqual([
       { provider: 'COMFYUI', workflowKinds: ['image'] },
       { provider: 'OPENAI', workflowKinds: ['text'] },
       { provider: 'OLLAMA', workflowKinds: ['text'] },
+      { provider: 'LOCOMODEL', workflowKinds: ['text'] },
     ])
     expect(metadataCapabilities(false, [])).toEqual([])
-    expect(metadataCapabilities(false).map((row) => row.provider)).toEqual(['COMFYUI', 'OPENAI', 'OLLAMA'])
+    expect(metadataCapabilities(false).map((row) => row.provider)).toEqual(['COMFYUI', 'OPENAI', 'OLLAMA', 'LOCOMODEL'])
   })
   it.each([
     ['Text to Image', 'image'],
