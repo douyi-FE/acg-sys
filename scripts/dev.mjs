@@ -139,7 +139,12 @@ try {
     child = spawn(process.execPath, ['--env-file-if-exists=.env', 'node_modules/@nestjs/cli/bin/nest.js', 'start', '--watch'], {
       cwd: root, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, PORT: String(backendPort), HOST: '127.0.0.1', ACG_CONCISE_LOGS: '1',
-        ALLOWED_ORIGINS: browserUrl.slice(0, -1) },
+        // Keep any origins the operator set in .env (e.g. http://localhost:8060) in addition to the
+        // exact URL this launcher exposes, so the browser's Origin header is always accepted.
+        ALLOWED_ORIGINS: [...new Set([
+          browserUrl.slice(0, -1),
+          ...(localEnv.ALLOWED_ORIGINS || localEnv.CORS_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean),
+        ])].join(',') },
     })
     // Prefix every line; remove URL credentials and typical secret assignments.
     for (const stream of [child.stdout, child.stderr]) {

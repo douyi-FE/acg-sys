@@ -66,18 +66,22 @@ describe('server security boundaries (no external services)', () => {
     const context = { getHandler: () => ({}), getClass: () => ({}), switchToHttp: () => ({ getRequest: () => ({ headers: { authorization: 'Bearer signed' } }) }) }
     await expect(guard.canActivate(context as never)).rejects.toThrow()
   })
-  it('rejects absent and hostile Origins and rate limits authentication', () => {
+  it('rejects hostile Origins, allows same-origin requests without Origin, and rate limits authentication', () => {
     const middleware = securityMiddleware(new Set(['http://localhost:5173']))
     let status = 200; let passed = 0
     const res = { setHeader: () => {}, status: (value: number) => { status = value; return res }, json: () => {} }
+    // A same-origin fetch POST may omit Origin by spec; it must not be rejected.
     const req = { method: 'POST', path: '/api/auth/login', ip: '127.0.0.1', headers: {} as Record<string, string> }
     middleware(req as never, res as never, () => { passed++ })
-    expect(status).toBe(403)
+    expect(passed).toBe(1)
+    expect(status).toBe(200)
     req.headers.origin = 'https://evil.invalid'
     middleware(req as never, res as never, () => { passed++ })
-    expect(passed).toBe(0)
+    expect(passed).toBe(1)
+    expect(status).toBe(403)
     req.headers.origin = 'http://localhost:5173'
     for (let i = 0; i < 16; i++) middleware(req as never, res as never, () => { passed++ })
+    // The first call already consumed one of the 15 per-minute auth slots.
     expect(passed).toBe(15)
     expect(status).toBe(429)
   })
@@ -186,7 +190,8 @@ integration('file-backed Nest HTTP authentication and RBAC', () => {
   it('protects the last enabled administrator inside a transaction', async () => {
     const admins = await db.user.count({ where: { enabled: true, roleId: adminRoleId } })
     if (admins !== 1) throw new Error('Dedicated test DB must not contain other enabled administrators')
-    await request(app.getHttpServer()).patch(`/api/users/${adminId}`).set('Origin', origin).auth(access, { type: 'bearer' }).send({ enabled: false }).expect(409)
+    const res = await request(app.getHttpServer()).patch(`/api/users/${adminId}`).set('Origin', origin).auth(access, { type: 'bearer' }).send({ enabled: false })
+    expect(res.status).toBe(409)
     expect((await db.user.findUniqueOrThrow({ where: { id: adminId } })).enabled).toBe(true)
   })
 })

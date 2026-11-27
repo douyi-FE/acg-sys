@@ -71,7 +71,10 @@ export class AuthController {
       this.cookie(res, '', true)
       throw new UnauthorizedException('刷新凭证已失效')
     }
-    if (session.expiresAt <= new Date() || !session.user.enabled || !session.user.role.enabled) throw new UnauthorizedException()
+    // The linked user may have been deleted, leaving an orphan session where the
+    // file store resolves `session.user` to null. Treat that as an invalid
+    // credential (401) instead of dereferencing null and surfacing a 500.
+    if (!session.user || session.expiresAt <= new Date() || !session.user.enabled || !session.user.role.enabled) throw new UnauthorizedException()
     const next = randomBytes(48).toString('base64url')
     const currentUser = await this.db.$transaction(async tx => {
       // Serialize refresh with logout's user update before consuming or minting sessions.

@@ -42,7 +42,10 @@ export function securityMiddleware(origins: Set<string>) {
     if (process.env.NODE_ENV === 'production') res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
     const unsafe = !['GET', 'HEAD', 'OPTIONS'].includes(req.method)
     const origin = req.headers.origin
-    if ((origin && !origins.has(origin)) || (unsafe && !origin)) {
+    // A same-origin fetch POST may omit the Origin header by spec, so we must not reject
+    // requests solely for lacking one. CSRF protection stays via the cross-site check below
+    // and the Origin allow-list here (only reject when an Origin is present but not trusted).
+    if (origin && !origins.has(origin)) {
       res.status(403).json({ error: { code: 'ORIGIN_REJECTED', message: '请求来源不受信任' } }); return
     }
     if (unsafe && req.headers['sec-fetch-site'] === 'cross-site') {

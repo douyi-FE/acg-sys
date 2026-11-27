@@ -3,18 +3,17 @@ import { hashPassword, validatePassword } from '../common/security'
 import type { DatabaseService } from './database.service'
 
 /**
- * First-run seed for the local-file store. Mirrors the former Prisma seed
- * (prisma/seed.ts) using only the file-store facade's flat collection methods,
- * because the file store has no relational "nested create" semantics: roles,
- * role permissions, pipelines and their stages / quality gates are written as
- * plain rows in their own collections. It is a no-op once an administrator
- * already exists, so restarts never duplicate or overwrite data.
+ * Seed for the local-file store. The configured administrator is reconciled on
+ * every start so that `.env`'s INITIAL_ADMIN_USERNAME / INITIAL_ADMIN_PASSWORD
+ * are always authoritative for the super-admin login: the role is ADMIN (full
+ * permissions), the password hash is kept in sync with the env value, and
+ * forceChangePassword stays false so the admin logs straight in without a
+ * forced password change. Other roles, permissions, pipelines and quality
+ * gates are written as plain rows in their own collections.
  */
 export async function seedIfEmpty(db: DatabaseService): Promise<void> {
   const username = process.env.INITIAL_ADMIN_USERNAME || 'alex'
   if (!/^[a-zA-Z0-9_.-]{3,100}$/.test(username)) throw new Error('Invalid initial administrator username')
-  const existing = await db.user.findUnique({ where: { username } })
-  if (existing) return
   const password = process.env.INITIAL_ADMIN_PASSWORD
   validatePassword(password)
 
@@ -38,10 +37,12 @@ export async function seedIfEmpty(db: DatabaseService): Promise<void> {
     })
   }
 
+  // Reconcile the super-admin on every start: the env username is promoted to
+  // ADMIN and the password hash is refreshed so .env changes take effect.
   await db.user.upsert({
     where: { username },
-    create: { username, roleId: admin.id, passwordHash: hashPassword(password), forceChangePassword: true },
-    update: {},
+    create: { username, roleId: admin.id, passwordHash: hashPassword(password), forceChangePassword: false, enabled: true },
+    update: { roleId: admin.id, passwordHash: hashPassword(password), forceChangePassword: false, enabled: true },
   })
 
   const pipeline = await db.pipeline.upsert({
