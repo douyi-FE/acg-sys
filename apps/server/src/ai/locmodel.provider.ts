@@ -34,10 +34,16 @@ export function httpEndpoint(baseUrl: string): URL {
 }
 
 type Generation = { text: string; result: unknown }
+type Lifecycle = {
+  beforeSend?: (clientRequestId: string) => void
+  onStart?: (remoteTaskId?: string) => void
+  onDone?: (remoteTaskId?: string) => void
+  onProviderError?: () => void
+}
 
 export class LocModelProvider {
   /** Text generation; json mode parses the accumulated text once done. */
-  async generate(service: Endpoint & { kind: string }, model: string, input: unknown, signal: AbortSignal, delta?: (text: string) => Promise<void>): Promise<Generation> {
+  async generate(service: Endpoint & { kind: string }, model: string, input: unknown, signal: AbortSignal, delta?: (text: string) => Promise<void>, lifecycle?: Lifecycle): Promise<Generation> {
     if (!record(input)) throw new AiError('INVALID_INPUT')
     if (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 100_000) throw new AiError('INVALID_PROMPT')
     if (input.mode !== undefined && input.mode !== 'ordinary' && input.mode !== 'json') throw new AiError('INVALID_MODE')
@@ -45,6 +51,7 @@ export class LocModelProvider {
     const doneResult = await this.connect(service, signal, {
       onOpen: requestId => ({ type: 'generate', requestId, model, prompt: input.prompt, mode }),
       onDelta: delta,
+      ...lifecycle,
     })
     if (!doneResult.text && !record(doneResult.result)) throw new AiError('EMPTY_GENERATION')
     let result: unknown = doneResult.text
@@ -64,7 +71,7 @@ export class LocModelProvider {
   private connect(
     service: Endpoint & { kind: string },
     signal: AbortSignal,
-    hooks: { onOpen?: (requestId: string) => Record<string, unknown>; onDelta?: (text: string) => Promise<void>; probe?: boolean },
+    hooks: Lifecycle & { onOpen?: (requestId: string) => Record<string, unknown>; onDelta?: (text: string) => Promise<void>; probe?: boolean },
   ): Promise<{ text: string; result: unknown }> {
     // Reuse the HTTP allowlist so a WebSocket target cannot bypass HOST_NOT_ALLOWED.
     validateBaseUrl(service.baseUrl)
@@ -72,6 +79,7 @@ export class LocModelProvider {
     const secret = decryptSecret(service.secretEncrypted)
     const requestId = randomUUID()
     let text = ''
+    let outputBytes = 0
     let buffered = ''
     let settled = false
     let doneResult: unknown
@@ -80,40 +88,48 @@ export class LocModelProvider {
         if (settled) return
         settled = true
         clearTimeout(timer); clearInterval(heartbeat); signal.removeEventListener('abort', onAbort)
-        socket.removeAllListeners(); socket.close()
+        socket.removeAllListeners(); socket.on('error', () => {}); socket.close()
         if (error) reject(error)
         else resolve({ text, result: doneResult })
       }
       const fail = (error: Error) => finish(error)
       const onAbort = () => fail(new AiError(signal.aborted ? 'CANCELLED' : 'TIMEOUT'))
-      const append = async (chunk: unknown) => {
+      const append = (chunk: unknown) => {
         if (typeof chunk !== 'string') return
+        outputBytes += Buffer.byteLength(chunk)
+        if (outputBytes > MAX_OUTPUT) return fail(new AiError('OUTPUT_TOO_LARGE'))
         text += chunk
-        if (text.length > MAX_OUTPUT) throw new AiError('OUTPUT_TOO_LARGE')
-        await hooks.onDelta?.(chunk)
+        void hooks.onDelta?.(chunk).catch(fail)
       }
       const handle = (item: Record<string, unknown>) => {
         if (item.type === 'ping') { try { socket.send(JSON.stringify({ type: 'pong' })) } catch { /* closing */ } return }
         if (item.type === 'pong' || item.type === 'status' || item.type === 'notice') return
         if (item.type !== undefined && item.requestId !== undefined && item.requestId !== requestId) return
-        if (item.type === 'start') return
+        const id = item.remoteTaskId ?? item.taskId
+        const remoteTaskId = typeof id === 'string' && id !== requestId && /^[\w.:-]{1,128}$/.test(id) ? id : undefined
+        if (item.type === 'start') { hooks.onStart?.(remoteTaskId); return }
         if (item.type === 'error') {
+          hooks.onProviderError?.()
           const code = typeof item.code === 'string' && item.code ? item.code.slice(0, 80) : 'PROVIDER_STREAM_ERROR'
           fail(new AiError(code)); return
         }
-        if (item.type === 'done') { doneResult = record(item.result) ? item.result : doneResult; finish(); return }
-        if (item.type === 'delta') { void append(item.text).catch(fail); return }
+        if (item.type === 'done') { hooks.onDone?.(remoteTaskId); doneResult = record(item.result) ? item.result : doneResult; finish(); return }
+        if (item.type === 'delta') { append(item.text); return }
         // Defensive: typeless frames are treated as raw text deltas.
-        void append(item.text ?? item).catch(fail)
+        append(item.text ?? item)
       }
-      const socket = new WebSocket(url, { headers: secret ? { Authorization: `Bearer ${secret}` } : {} })
+      const socket = new WebSocket(url, { maxPayload: MAX_FRAME * 4, headers: secret ? { Authorization: `Bearer ${secret}` } : {} })
       const timer = setTimeout(() => fail(new AiError('TIMEOUT')), 180_000)
       signal.addEventListener('abort', onAbort, { once: true })
       const heartbeat = setInterval(() => { try { socket.send(JSON.stringify({ type: 'ping' })) } catch { /* closing */ } }, HEARTBEAT_MS)
       socket.on('open', () => {
         if (hooks.probe) return finish()
         if (!hooks.onOpen) return fail(new AiError('INVALID_INPUT'))
-        try { socket.send(JSON.stringify(hooks.onOpen(requestId))) } catch (error) { fail(error instanceof Error ? error : new AiError('INVALID_INPUT')) }
+        try {
+          const frame = JSON.stringify(hooks.onOpen(requestId))
+          hooks.beforeSend?.(requestId)
+          socket.send(frame)
+        } catch (error) { fail(error instanceof Error ? error : new AiError('INVALID_INPUT')) }
       })
       socket.on('message', raw => {
         if (settled) return
@@ -126,7 +142,7 @@ export class LocModelProvider {
           let item: unknown
           try { item = JSON.parse(line) } catch { return fail(new AiError('INVALID_STREAM_FRAME')) }
           if (!record(item)) return fail(new AiError('INVALID_STREAM_FRAME'))
-          handle(item)
+          try { handle(item) } catch (error) { return fail(error instanceof Error ? error : new AiError('STREAM_CALLBACK_FAILED')) }
           if (settled) return
         }
       })

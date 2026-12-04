@@ -18,7 +18,7 @@ export interface FactoryConfig {
   sources: Connection[]
   targets: Connection[]
 }
-export interface Reference { title: string; url: string; summary: string; publishedAt?: string; retrievedAt?: string }
+export interface Reference { title: string; url: string; summary: string; publishedAt?: string; retrievedAt?: string; heat?: number }
 export interface ResearchResult { title: string; body: string; seriesName: string; references: Reference[]; researchedAt: string; original: boolean; simulated?: boolean }
 export interface Series {
   id: string; name: string; description: string; requireHumanReview: boolean

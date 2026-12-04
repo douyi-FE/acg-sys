@@ -6,6 +6,6 @@
     "emitDecoratorMetadata": false,
     "verbatimModuleSyntax": false
   },
-  "include": ["tests/server*.test.ts", "apps/server/src/**/*.ts"],
+  "include": ["tests/server*.test.ts", "tests/production-*.test.ts", "tests/asset-image-import.test.ts", "tests/asset-import-*.test.ts", "tests/asset-png.test.ts", "apps/server/src/**/*.ts"],
   "exclude": ["node_modules", "**/dist"]
 }

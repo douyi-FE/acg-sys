@@ -9,3 +9,6 @@ storage/
 apps/server/dist/
 coverage/
 *.tsbuildinfo
+
+.DS_Store
+**/.DS_Store

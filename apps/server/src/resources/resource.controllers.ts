@@ -1,6 +1,7 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, Param, Patch, Post, Req } from '@nestjs/common'
 import { JsonNull, type InputJsonValue } from '../database/types'
 import { ownedSeries, contextForSeries } from './series'
+import { requireLegacyTask, timestampMs } from './legacy-task'
 import { DatabaseService } from '../database/database.service'
 import { RequirePermission, RequestUser } from '../common/permissions'
 import { assertOwner, bool, json, number, objectBody, text } from '../common/input'
@@ -25,6 +26,7 @@ export class TasksController {
     return this.db.$transaction(async tx => {
       const row = await tx.reviewFeedback.findUnique({ where: { id } })
       assertOwner(req.user, row, 'tasks', true)
+      if (row!.taskId) requireLegacyTask(await tx.task.findUnique({ where: { id: row!.taskId } }))
       const updated = await tx.reviewFeedback.update({ where: { id }, data: { summary, status } })
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'feedback.update', targetId: id, metadata: { before: { summary: row!.summary, status: row!.status }, after: { summary, status } } } })
       return updated
@@ -40,8 +42,9 @@ export class TasksController {
       await tx.$queryRaw`SELECT id FROM Task WHERE id = ${id} FOR UPDATE`
       const task = await tx.task.findUnique({ where: { id } })
       assertOwner(req.user, task, 'tasks', true)
+      requireLegacyTask(task)
       if (!task || !['video', 'article'].includes(task.kind) || task.approved ||
-        !['SUCCESS', 'REVIEWING'].includes(task.status) || task.updatedAt.toISOString() !== expected)
+        !['SUCCESS', 'REVIEWING'].includes(task.status) || timestampMs(task.updatedAt) !== timestampMs(expected))
         throw new ConflictException('任务已变化或尚未完成生成，请刷新后审核')
       if (await tx.execution.count({ where: { taskId: id, status: { in: ['QUEUED', 'SUBMITTING', 'RUNNING', 'SUBMITTED', 'UNKNOWN_OUTCOME', 'POLLING_ERROR'] } } }))
         throw new ConflictException('任务仍有未结束的执行')
@@ -122,9 +125,10 @@ export class TasksController {
   async update(@Req() req: R, @Param('id') id: string, @Body() input: unknown) {
     // Status, results, progress, ownership and approval are never client-writable.
     const body = objectBody(input, ['title', 'isPublic'])
-    const row = await this.db.task.findUnique({ where: { id } })
-    assertOwner(req.user, row, 'tasks', true)
     return this.db.$transaction(async tx => {
+      const row = await tx.task.findUnique({ where: { id } })
+      assertOwner(req.user, row, 'tasks', true)
+      requireLegacyTask(row)
       const task = await tx.task.update({ where: { id }, data: {
         ...(body.title === undefined ? {} : { title: text(body.title, 'title') }),
         ...(body.isPublic === undefined ? {} : { isPublic: bool(body.isPublic) }),
@@ -135,9 +139,10 @@ export class TasksController {
   }
   @Delete(':id') @RequirePermission('tasks.delete')
   async remove(@Req() req: R, @Param('id') id: string) {
-    const row = await this.db.task.findUnique({ where: { id } })
-    assertOwner(req.user, row, 'tasks', true)
     return this.db.$transaction(async tx => {
+      const row = await tx.task.findUnique({ where: { id } })
+      assertOwner(req.user, row, 'tasks', true)
+      requireLegacyTask(row)
       if (await tx.execution.count({ where: { taskId: id } })) throw new ConflictException('有执行记录的任务不可删除')
       await tx.task.delete({ where: { id } })
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'tasks.delete', targetId: id } })
@@ -176,6 +181,7 @@ export class AssetsController {
     const row = await this.db.asset.findUnique({ where: { id } })
     assertOwner(req.user, row, 'assets', true)
     return this.db.$transaction(async tx => {
+      if (row!.taskId) requireLegacyTask(await tx.task.findUnique({ where: { id: row!.taskId } }))
       const asset = await tx.asset.update({ where: { id }, data: {
         ...(body.name === undefined ? {} : { name: text(body.name, 'name') }),
         ...(body.isPublic === undefined ? {} : { isPublic: bool(body.isPublic) }),
@@ -189,6 +195,7 @@ export class AssetsController {
     const row = await this.db.asset.findUnique({ where: { id } })
     assertOwner(req.user, row, 'assets', true)
     return this.db.$transaction(async tx => {
+      if (row!.taskId) requireLegacyTask(await tx.task.findUnique({ where: { id: row!.taskId } }))
       await tx.asset.delete({ where: { id } })
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'assets.delete', targetId: id } })
       return { deleted: true }
@@ -214,6 +221,7 @@ export class ExecutionsController {
     const serviceId = text(body.serviceId, 'serviceId')
     const task = await this.db.task.findUnique({ where: { id: taskId } })
     assertOwner(req.user, task, 'tasks', true)
+    requireLegacyTask(task)
     const service = await this.db.aIService.findFirst({ where: { id: serviceId, enabled: true } })
     if (!service) throw new BadRequestException('服务不可用')
     const workflowId = body.workflowId === undefined ? undefined : text(body.workflowId, 'workflowId')

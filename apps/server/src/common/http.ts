@@ -8,6 +8,18 @@ import { isDatabaseUnavailable } from '../database/database.service'
 export class ApiExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const res = host.switchToHttp().getResponse<Response>()
+    const store = exception as { name?: string; code?: string; operationId?: string } | null
+    if (store?.name === 'FileStoreError') {
+      if (store.code === 'REVISION_CONFLICT') {
+        res.status(409).json({ error: { code: store.code, message: '数据版本已变化，请刷新' } })
+        return
+      }
+      if (store.code === 'UNKNOWN_OUTCOME' || store.code === 'RECOVERY_REQUIRED') {
+        res.status(503).json({ error: { code: store.code, operationId: store.operationId,
+          retrySafe: false, message: '存储需要恢复，请凭操作编号核对结果' } })
+        return
+      }
+    }
     let status = exception instanceof HttpException ? exception.getStatus() : 500
     const prismaCode = (exception as { code?: string })?.code
     if (prismaCode === 'P2002' || prismaCode === 'P2003' || prismaCode === 'P2034') status = 409

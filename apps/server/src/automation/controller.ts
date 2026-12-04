@@ -5,12 +5,13 @@ import { DatabaseService } from '../database/database.service'
 import { RequirePermission, type RequestUser } from '../common/permissions'
 import { objectBody, text } from '../common/input'
 import { record } from '../ai/mapping'
-import { AiTransport, decryptSecret, readBounded, validateBaseUrl } from '../ai/transport'
+import { AiTransport, decryptSecret, validateBaseUrl } from '../ai/transport'
+import { FactoryConnections } from './connections'
 import { StrataAgent, strataBase } from './strata'
 import { ComateEngine } from './comate'
 import { LlmProvider } from '../ai/llm.provider'
 import { LocModelProvider } from '../ai/locmodel.provider'
-import { defaultConfig, dispatch, emptyState, runFactory, type Connection, type FactoryAdapters, type FactoryConfig, type FactoryState, type Reference } from './engine'
+import { defaultConfig, dispatch, emptyState, runFactory, type Connection, type FactoryAdapters, type FactoryConfig, type FactoryState } from './engine'
 import { OFFICIAL_PLATFORMS } from './comate'
 
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as InputJsonValue
@@ -78,8 +79,8 @@ export function parseConfig(input: unknown): FactoryConfig {
 }
 
 @Controller('api/factory-automation')
-export class FactoryAutomationController {
-  constructor(private readonly db: DatabaseService) {}
+export class FactoryAutomationController extends FactoryConnections {
+  constructor(private readonly db: DatabaseService) { super() }
   private strata(userId: string, config: FactoryConfig) {
     const settings = config.strata
     if (!settings?.hostUrl) throw new BadRequestException('NOT_CONFIGURED: Strata Host')
@@ -144,32 +145,6 @@ export class FactoryAutomationController {
       return { saved: true }
     }))
   }
-  private credential(userId: string, connection: Connection): string | undefined {
-    try {
-      const credentials: unknown = JSON.parse(process.env.FACTORY_CREDENTIALS_JSON ?? '{}')
-      const own = record(credentials) ? credentials[userId] : undefined
-      const value = record(own) ? own[connection.credentialRef] : undefined
-      // Bind each secret to its destination and account, not just to a user-supplied reference.
-      return record(value) && value.baseUrl === connection.baseUrl && value.path === connection.path &&
-        (value.account ?? '') === (connection.account ?? '') && typeof value.token === 'string' && value.token
-        ? value.token : undefined
-    } catch { return undefined }
-  }
-  private async http(userId: string, connection: Connection, body?: unknown, key?: string) {
-    const base = validateBaseUrl(connection.baseUrl, process.env.FACTORY_ALLOWED_HOSTS ?? '')
-    const token = this.credential(userId, connection)
-    if (!token) throw new Error('NOT_CONFIGURED: 接入授权')
-    if (!connection.path.startsWith('/') || connection.path.startsWith('//') || /[\\#]/.test(connection.path)) throw new Error('无效接入路径')
-    const url = new URL(base.toString().replace(/\/$/, '') + connection.path)
-    if (url.origin !== base.origin || url.protocol !== 'https:') throw new Error('仅允许白名单 HTTPS 接入')
-    const response = await fetch(url, {
-      method: body === undefined ? 'GET' : 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    })
-    if (!response.ok) throw new Error(`接入 HTTP ${response.status}`)
-    return JSON.parse((await readBounded(response, 1024 * 1024)).toString('utf8')) as unknown
-  }
   private articleResult(result: unknown) {
     if (!record(result)) throw new Error('AI JSON 格式无效')
     return { title: text(result.title, 'title', 500), body: text(result.body, 'body', 60000), seriesName: text(result.seriesName, 'seriesName', 100) }
@@ -193,17 +168,7 @@ export class FactoryAutomationController {
           } })
         })
       },
-      collect: async (source, query) => {
-        const data = await this.http(userId, source, query ? { query, limit: 10 } : undefined)
-        if (!record(data) || !Array.isArray(data.items)) throw new Error('来源契约要求 {items:[{title,url,summary}]}')
-        return data.items.slice(0, 10).map((item): Reference => {
-          if (!record(item)) throw new Error('来源格式无效')
-          const url = text(item.url, 'url', 2048)
-          const parsed = new URL(url)
-          if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('来源 URL 无效')
-          return { title: text(item.title, 'title', 500), url, summary: text(item.summary, 'summary', 4000) }
-        })
-      },
+      collect: (source, query) => this.collect(userId, source, query),
       generate: async (modelId, prompt) => {
         const model = await this.db.aIModel.findUnique({ where: { id: modelId }, include: { service: true } })
         if (!model?.enabled || !model.service.enabled || model.service.kind === 'COMFYUI') throw new Error('NOT_CONFIGURED: 可用文字模型')

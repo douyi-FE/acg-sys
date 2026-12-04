@@ -56,6 +56,7 @@ function database(kind: 'COMFYUI' | 'OPENAI') {
     })) },
     asset: {
       findFirst: vi.fn(async () => null),
+      findMany: vi.fn(async () => assets),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         order.push('asset')
         const asset = { ...data, id: `a${assets.length}` }

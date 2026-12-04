@@ -18,6 +18,8 @@ export function assetProjection(user: RequestUser, row: Asset): Asset {
     isPublic: row.isPublic, userId: privateRead ? row.userId : '',
     taskId: privateRead ? row.taskId : null, executionId: privateRead ? row.executionId : null,
     metadata: privateRead ? row.metadata : {}, storagePath: null,
+    revision: row.revision,
+    ...(row.sha256 === undefined ? {} : { sha256: row.sha256, sizeBytes: row.sizeBytes, width: row.width, height: row.height }),
   }
 }
 export function workflowProjection(user: RequestUser, row: Workflow): Workflow {

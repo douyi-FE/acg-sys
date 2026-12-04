@@ -1,6 +1,7 @@
 import { Inject, Injectable, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common'
 import { DatabaseService, isDatabaseUnavailable } from '../database/database.service'
 import { feedbackContext } from '../common/feedback'
+import { isLegacyTask, requireLegacyTask, timestampMs } from '../resources/legacy-task'
 import { AiError, AiTransport, classify, encryptSecret, validateBaseUrl, readBounded } from './transport'
 import { applyMapping, isJson, parseApiWorkflow, record } from './mapping'
 import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
@@ -9,7 +10,7 @@ import { join, resolve, basename, relative, isAbsolute, sep } from 'node:path'
 import { creationPrompt, LlmProvider } from './llm.provider'
 import { LocModelProvider, httpEndpoint } from './locmodel.provider'
 import { aggregateQuality, dimensions, parseQuality } from './quality'
-import { DbNull, type AIService, type Execution, type InputJsonObject, type ServiceKind } from '../database/types'
+import { DbNull, type AIService, type Asset, type Execution, type InputJsonObject, type ServiceKind } from '../database/types'
 import type { GenerateDto, UpdateServiceDto } from './ai.dto'
 
 type User = { id: string; role?: string; permissions?: string[] }
@@ -17,6 +18,7 @@ const admin = (u: User) => u.role === 'ADMIN'
 const owner = (u: User, row: { userId: string }, resource: 'tasks' | 'executions' | 'assets') =>
   row.userId === u.id || u.permissions?.includes(`${resource}.manage`) === true
 const json = (v: unknown): InputJsonObject => JSON.parse(JSON.stringify(v ?? {}))
+const legacyExecution = { productionText: { not: true } }
 type Job = Execution & { service: AIService }
 type State = { status: string; progress?: number; startedAt?: Date; finishedAt?: Date; error?: { code: string; retrySafe?: boolean }; output?: InputJsonObject }
 type SubmitInput = { serviceId: string; taskId?: string; workflowId?: string; workflowVersion?: string; modelId?: string; input?: unknown }
@@ -62,12 +64,28 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
 
   private async recover() {
     // SUBMITTING without a promptId might already have reached the provider.
-    await this.db.execution.updateMany({ where: { createdAt: { lte: this.startup }, status: { in: ['SUBMITTING', 'RUNNING'] }, promptId: null },
-      data: { status: 'UNKNOWN_OUTCOME', error: { code: 'RESTART_WITHOUT_RECEIPT', retrySafe: false } } })
-    const rows = await this.db.execution.findMany({ where: { OR: [
-      { status: 'QUEUED' }, { status: { in: ['SUBMITTED', 'RUNNING', 'POLLING_ERROR'] }, promptId: { not: null } },
+    // File-store timestamps are ISO strings; older rows can lack createdAt.
+    const uncertain = { status: { in: ['SUBMITTING', 'RUNNING'] }, promptId: null }
+    const rows = await this.db.execution.findMany({ where: { ...legacyExecution, OR: [
+      uncertain, { status: 'QUEUED' }, { status: { in: ['SUBMITTED', 'RUNNING', 'POLLING_ERROR'] }, promptId: { not: null } },
     ] } })
-    for (const row of rows) if (!this.queue.includes(row.id) && !this.active.has(row.id)) this.queue.push(row.id)
+    const unknownIds: string[] = []
+    let hasFileTimestamps = false
+    const resumable: string[] = []
+    for (const row of rows) {
+      if (!isLegacyTask(await this.db.task.findUnique({ where: { id: row.taskId } }))) continue
+      if (!row.promptId && row.status !== 'QUEUED') {
+        if (row.createdAt != null && !(timestampMs(row.createdAt) <= this.startup.getTime())) continue
+        unknownIds.push(row.id)
+        if (!(row.createdAt instanceof Date)) hasFileTimestamps = true
+      } else resumable.push(row.id)
+    }
+    // Complete the recovery write before releasing any jobs to the worker.
+    // File rows were checked above using their immutable creation timestamp.
+    const cutoff = hasFileTimestamps ? {} : { createdAt: { lte: this.startup } }
+    await this.db.execution.updateMany({ where: { id: { in: unknownIds }, ...uncertain, ...cutoff },
+      data: { status: 'UNKNOWN_OUTCOME', error: { code: 'RESTART_WITHOUT_RECEIPT', retrySafe: false } } })
+    for (const id of resumable) if (!this.queue.includes(id) && !this.active.has(id)) this.queue.push(id)
   }
   private async drain() {
     if (Date.now() < this.nextDrain) return
@@ -84,14 +102,14 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
   }
   private async execute(id: string) {
     const execution = await this.db.execution.findUnique({ where: { id }, include: { service: true, workflow: true } })
-    if (!execution || !execution.service || execution.status === 'CANCELLED') return
+    if (!execution || execution.productionText === true || !execution.service || execution.status === 'CANCELLED') return
     // A read retry after an uncertain write must never resubmit a receipt-less
     // execution that has already left QUEUED.
     if (!execution.promptId && execution.status !== 'QUEUED') return
     const controller = new AbortController(); this.active.set(id, controller)
     try {
       if (!['QUEUED', 'SUBMITTED', 'RUNNING', 'POLLING_ERROR'].includes(execution.status)) return
-      if (!await this.setState(execution, { status: execution.promptId ? 'RUNNING' : 'SUBMITTING', startedAt: new Date() })) return
+      if (!await this.setState(execution, { status: execution.promptId ? 'RUNNING' : 'SUBMITTING', startedAt: new Date() }, execution.status)) return
       if (execution.provider === 'COMFYUI') await this.comfy({ ...execution, service: execution.service }, controller)
       else await this.llm({ ...execution, service: execution.service }, controller)
     } catch (error) {
@@ -108,7 +126,8 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
   }
   private async setState(e: Pick<Execution, 'id' | 'taskId'>, data: State, expectedStatus?: string) {
     return this.db.$transaction(async tx => {
-      const changed = await tx.execution.updateMany({ where: { id: e.id, status: expectedStatus ?? { notIn: ['CANCELLED', 'SUCCESS', 'FAILED', 'UNKNOWN_OUTCOME'] } }, data })
+      if (!isLegacyTask(await tx.task.findUnique({ where: { id: e.taskId } }))) return false
+      const changed = await tx.execution.updateMany({ where: { ...legacyExecution, id: e.id, status: expectedStatus ?? { notIn: ['CANCELLED', 'SUCCESS', 'FAILED', 'UNKNOWN_OUTCOME'] } }, data })
       if (!changed.count) return false
       await tx.task.update({ where: { id: e.taskId }, data: {
         status: data.status, ...(data.progress === undefined ? {} : { progress: data.progress }),
@@ -176,7 +195,11 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
   private async archive(e: Job, file: RemoteFile, signal: AbortSignal) {
     if (file.filename.includes('/') || file.filename.includes('\\') || /(^|[\\/])\.\.([\\/]|$)/.test(file.subfolder) ||
       !['output', 'temp'].includes(file.type)) throw new AiError('INVALID_REMOTE_FILE')
-    const existing = await this.db.asset.findFirst({ where: { executionId: e.id, metadata: { path: '$.sourceKey', equals: JSON.stringify(file) } } })
+    // FileStore does not implement Prisma JSON-path predicates. Keep the legacy
+    // source key format, but compare it explicitly without changing execution.
+    const sourceKey = JSON.stringify(file)
+    const existing = (await this.db.asset.findMany({ where: { executionId: e.id } }))
+      .find((asset: Asset) => record(asset.metadata) && asset.metadata.sourceKey === sourceKey)
     if (existing) return { id: existing.id, url: `/api/assets/${existing.id}/content` }
     const path = `/view?${new URLSearchParams({ filename: file.filename, subfolder: file.subfolder, type: file.type })}`
     const base = this.assetRoot()
@@ -338,6 +361,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
       await tx.$queryRaw`SELECT id FROM Task WHERE id = ${taskId} FOR UPDATE`
       const task = await tx.task.findUnique({ where: { id: taskId } })
       if (!task || !owner(u, task, 'tasks')) throw new AiError('FORBIDDEN')
+      requireLegacyTask(task)
       if (!['video', 'article'].includes(task.kind)) throw new AiError('INVALID_QUALITY_STAGE')
       if (!['SUCCESS', 'FAILED', 'CANCELLED', 'WAITING', 'REVIEWING'].includes(task.status)) throw new AiError('TASK_ALREADY_ACTIVE')
       const stages = Array.isArray(task.stages) ? (task.stages as unknown[]).filter(record).map(s => {
@@ -365,6 +389,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
       throw new AiError('SELECT_ONE_TO_THREE_DISTINCT_MODELS')
     const task = await this.db.task.findUnique({ where: { id: taskId } })
     if (!task || !owner(u, task, 'tasks')) throw new AiError('FORBIDDEN')
+    requireLegacyTask(task)
     if (!['SUCCESS', 'FAILED', 'CANCELLED', 'WAITING', 'REVIEWING'].includes(task.status)) throw new AiError('TASK_ALREADY_ACTIVE')
     const gate = await this.db.qualityGate.findUnique({ where: { stageId: input.stageId }, include: { stage: true } })
     if (!gate?.enabled) throw new AiError('QUALITY_GATE_NOT_CONFIGURED')
@@ -375,6 +400,9 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
     const content = key === 'STORYBOARD' ? JSON.stringify(task.shots) : task.script
     if (!task.script.trim() || (key === 'STORYBOARD' && (!Array.isArray(task.shots) || !task.shots.length)))
       throw new AiError('STAGE_CONTENT_NOT_SAVED')
+    const updatedAt = task.updatedAt
+    const expectedTime = timestampMs(updatedAt)
+    if (!Number.isFinite(expectedTime)) throw new AiError('CONTENT_CHANGED_REEVALUATE')
     const reviews: { modelId: string; score: number; threshold: number; passed: boolean; criteria: { name: string; score: number; passed: boolean; reason: string }[]; suggestions: string[]; source: string; evaluatedAt: string }[] = []
     try {
     for (const id of ids) {
@@ -393,7 +421,8 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
         if (s.key !== key) return s
         const next = { ...s }; delete next.quality; delete next.score; return next
       }) : []
-      await this.db.task.updateMany({ where: { id: taskId, updatedAt: task.updatedAt },
+      await this.db.task.updateMany({ where: { id: taskId, updatedAt,
+        OR: [{ productionRole: 'legacy' }, { productionRole: { equals: undefined } }] },
         data: { stages: json(stages), approved: false, ...(key === 'ARTICLE_REVIEW' ? { quality: DbNull } : {}) } })
       throw error
     }
@@ -401,7 +430,8 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
     return this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM Task WHERE id = ${taskId} FOR UPDATE`
       const latest = await tx.task.findUniqueOrThrow({ where: { id: taskId } })
-      if (latest.updatedAt.getTime() !== task.updatedAt.getTime()) throw new AiError('CONTENT_CHANGED_REEVALUATE')
+      requireLegacyTask(latest)
+      if (timestampMs(latest.updatedAt) !== expectedTime) throw new AiError('CONTENT_CHANGED_REEVALUATE')
       const stages = Array.isArray(latest.stages) ? (latest.stages as unknown[]).filter(record) : []
       const stage = stages.find(s => s.key === key)
       if (stage) Object.assign(stage, { quality, score: quality.score })
@@ -428,6 +458,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
     if (input.input !== undefined && (!record(input.input) || !isJson(input.input))) throw new AiError('INVALID_INPUT')
     const task = input.taskId ? await this.db.task.findUnique({ where: { id: input.taskId } }) : null
     if (input.taskId && (!task || !owner(u, task, 'tasks'))) throw new AiError('FORBIDDEN')
+    if (task) requireLegacyTask(task)
     const service = await this.db.aIService.findUnique({ where: { id: input.serviceId } })
     if (!service?.enabled) throw new AiError('SERVICE_DISABLED')
     const workflow = input.workflowId ? await this.db.workflow.findUnique({ where: { id: input.workflowId } }) : null
@@ -445,11 +476,16 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
     // Never accept a client-authored prevention snapshot.
     delete values.feedback
     delete values.feedbackContext
-    const feedback = task && ['video', 'article'].includes(task.kind)
+    const candidates = task && ['video', 'article'].includes(task.kind)
       ? await this.db.reviewFeedback.findMany({ where: {
         userId: task.userId, kind: task.kind, status: 'open',
         OR: [{ seriesId: null }, ...(task.seriesId ? [{ seriesId: task.seriesId }] : [])],
       }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : []
+    const feedback: typeof candidates = []
+    for (const item of candidates) {
+      const source = item.taskId ? await this.db.task.findUnique({ where: { id: item.taskId } }) : null
+      if (!source || isLegacyTask(source)) feedback.push(item)
+    }
     const prevention = feedbackContext(feedback)
     const context = task && record(task.request) && typeof task.request.seriesContext === 'string' ? task.request.seriesContext : ''
     if (context || prevention) {
@@ -464,10 +500,13 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
       ? { promptGraph: applyMapping(workflow!.apiWorkflowJson, workflow!.mapping, values), feedback: json({ items: feedback, context: prevention, capturedAt: new Date().toISOString() }) }
       : json({ ...values, feedback: { items: feedback, context: prevention, capturedAt: new Date().toISOString() } })
     const e = await this.db.$transaction(async tx => {
-      if (task) await tx.$queryRaw`SELECT id FROM Task WHERE id = ${task.id} FOR UPDATE`
+      if (task) {
+        await tx.$queryRaw`SELECT id FROM Task WHERE id = ${task.id} FOR UPDATE`
+        requireLegacyTask(await tx.task.findUnique({ where: { id: task.id } }))
+      }
       const t = task ?? await tx.task.create({ data: { userId: u.id, title: 'AI generation', kind: service.kind === 'COMFYUI' ? 'media' : 'text',
         stages: [], request: json(input), script: '', previousScript: '', characters: [], shots: [], logs: [] } })
-      if (task && await tx.execution.count({ where: { taskId: t.id, status: { in: ['QUEUED', 'SUBMITTING', 'RUNNING', 'SUBMITTED', 'UNKNOWN_OUTCOME', 'POLLING_ERROR'] } } }))
+      if (task && await tx.execution.count({ where: { ...legacyExecution, taskId: t.id, status: { in: ['QUEUED', 'SUBMITTING', 'RUNNING', 'SUBMITTED', 'UNKNOWN_OUTCOME', 'POLLING_ERROR'] } } }))
         throw new AiError('TASK_ALREADY_ACTIVE')
       if (feedback.length) await tx.reviewFeedback.updateMany({ where: { id: { in: feedback.map(row => row.id) } }, data: { appliedCount: { increment: 1 } } })
       if (task) await tx.task.update({ where: { id: task.id }, data: { approved: false, status: 'QUEUED', error: null,
@@ -501,9 +540,14 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
       }
     } finally { signal?.removeEventListener('abort', abort); this.streams.delete(e.id) }
   }
-  async getExecution(u: User, id: string) { const e = await this.db.execution.findUnique({ where: { id } }); if (!e || !owner(u, e, 'executions')) throw new AiError('FORBIDDEN'); return e }
+  async getExecution(u: User, id: string) {
+    const e = await this.db.execution.findUnique({ where: { id } })
+    if (!e || e.productionText === true || !owner(u, e, 'executions')) throw new AiError('FORBIDDEN')
+    return e
+  }
   async cancel(u: User, id: string) {
     const e = await this.getExecution(u, id)
+    requireLegacyTask(await this.db.task.findUnique({ where: { id: e.taskId } }))
     if (['SUCCESS', 'FAILED', 'CANCELLED'].includes(e.status)) return { status: e.status }
     if (e.provider === 'COMFYUI' && e.status !== 'QUEUED') {
       if (!e.promptId) throw new AiError('UNKNOWN_OUTCOME_CANCEL_UNSAFE')
@@ -526,6 +570,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
     if (!task || !owner(u, task, 'tasks')) throw new AiError('FORBIDDEN')
     return this.db.execution.findMany({
       where: {
+        ...legacyExecution,
         taskId,
         ...(u.permissions?.includes('executions.manage') ? {} : { userId: u.id }),
       },
